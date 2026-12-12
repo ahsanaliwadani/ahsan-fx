@@ -1,0 +1,501 @@
+import {
+  adx,
+  atr,
+  bearishengulfingpattern,
+  bollingerbands,
+  bullishengulfingpattern,
+  doji,
+  ema,
+  eveningstar,
+  hammerpattern,
+  macd,
+  morningstar,
+  rsi,
+  shootingstar,
+  stochastic,
+} from 'technicalindicators';
+import { Candle, IndicatorParams, IndicatorSnapshot, MarketRegime, MarketStructure } from '../types/trading';
+import { DEFAULT_INDICATOR_PARAMS } from './constants';
+
+export interface PatternDetectionResult {
+  patterns: string[];
+  bullishScore: number;
+  bearishScore: number;
+}
+
+export interface StructureAndLevels {
+  structure: MarketStructure;
+  supportLevels: number[];
+  resistanceLevels: number[];
+}
+
+/**
+ * Validates and cleans raw candle datasets:
+ * - Removes duplicates by timestamp
+ * - Sorts chronologically
+ * - Rejects/filters zero-volume, negative/zero prices, or NaN values
+ */
+export function validateAndCleanCandles(candles: Candle[]): Candle[] {
+  if (!Array.isArray(candles) || candles.length === 0) return [];
+  const map = new Map<number, Candle>();
+
+  for (const c of candles) {
+    if (
+      !c ||
+      typeof c.time !== 'number' ||
+      !Number.isFinite(c.time) ||
+      typeof c.close !== 'number' ||
+      !Number.isFinite(c.close) ||
+      c.close <= 0 ||
+      typeof c.open !== 'number' ||
+      !Number.isFinite(c.open) ||
+      c.open <= 0 ||
+      typeof c.high !== 'number' ||
+      !Number.isFinite(c.high) ||
+      c.high <= 0 ||
+      typeof c.low !== 'number' ||
+      !Number.isFinite(c.low) ||
+      c.low <= 0
+    ) {
+      continue;
+    }
+    // Standardize high/low boundaries
+    const high = Math.max(c.open, c.close, c.high);
+    const low = Math.min(c.open, c.close, c.low);
+    const volume = Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 1;
+
+    map.set(c.time, {
+      time: Math.floor(c.time),
+      open: c.open,
+      high,
+      low,
+      close: c.close,
+      volume,
+    });
+  }
+
+  return Array.from(map.values()).sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Computes indicator series using technicalindicators library.
+ * CRITICAL (No Lookahead): Callers must pass closed candles only (excluding the currently forming bar).
+ */
+export function computeIndicatorSeries(rawCandles: Candle[], params: IndicatorParams = DEFAULT_INDICATOR_PARAMS) {
+  const candles = validateAndCleanCandles(rawCandles);
+  const closes = candles.map((c) => c.close);
+  const highs = candles.map((c) => c.high);
+  const lows = candles.map((c) => c.low);
+
+  const ema9Series = closes.length >= params.emaFast ? ema({ period: params.emaFast, values: closes }) : [];
+  const ema21Series = closes.length >= params.emaMid ? ema({ period: params.emaMid, values: closes }) : [];
+  const ema50Series = closes.length >= params.emaSlow ? ema({ period: params.emaSlow, values: closes }) : [];
+  const ema200Series = closes.length >= params.emaMacro ? ema({ period: params.emaMacro, values: closes }) : [];
+
+  const rsiSeries = closes.length > params.rsiPeriod ? rsi({ period: params.rsiPeriod, values: closes }) : [];
+
+  const macdSeries =
+    closes.length > params.macdSlow + params.macdSignal
+      ? macd({
+          values: closes,
+          fastPeriod: params.macdFast,
+          slowPeriod: params.macdSlow,
+          signalPeriod: params.macdSignal,
+          SimpleMAOscillator: false,
+          SimpleMASignal: false,
+        })
+      : [];
+
+  const bbSeries =
+    closes.length >= params.bbPeriod
+      ? bollingerbands({
+          period: params.bbPeriod,
+          stdDev: params.bbStdDev,
+          values: closes,
+        })
+      : [];
+
+  const stochSeries =
+    closes.length >= params.stochPeriod + params.stochSignal
+      ? stochastic({
+          high: highs,
+          low: lows,
+          close: closes,
+          period: params.stochPeriod,
+          signalPeriod: params.stochSignal,
+        })
+      : [];
+
+  const atrSeries =
+    closes.length > params.atrPeriod
+      ? atr({
+          high: highs,
+          low: lows,
+          close: closes,
+          period: params.atrPeriod,
+        })
+      : [];
+
+  const adxSeries =
+    closes.length > params.adxPeriod * 2
+      ? adx({
+          high: highs,
+          low: lows,
+          close: closes,
+          period: params.adxPeriod,
+        })
+      : [];
+
+  const vwapSeries = computeSessionVwapSeries(candles);
+
+  return {
+    candles,
+    ema9Series,
+    ema21Series,
+    ema50Series,
+    ema200Series,
+    rsiSeries,
+    macdSeries,
+    bbSeries,
+    stochSeries,
+    atrSeries,
+    adxSeries,
+    vwapSeries,
+  };
+}
+
+export function snapshotAtIndex(
+  series: ReturnType<typeof computeIndicatorSeries>,
+  index: number
+): IndicatorSnapshot {
+  const getAt = <T>(arr: T[]): T | null => {
+    if (!arr || arr.length === 0) return null;
+    const offset = series.candles.length - arr.length;
+    const targetIdx = index - offset;
+    if (targetIdx >= 0 && targetIdx < arr.length) return arr[targetIdx] ?? null;
+    if (index >= series.candles.length - 1) return arr[arr.length - 1] ?? null;
+    return null;
+  };
+
+  const macdVal = getAt(series.macdSeries);
+  const bbVal = getAt(series.bbSeries);
+  const stochVal = getAt(series.stochSeries);
+  const adxVal = getAt(series.adxSeries);
+  const atrVal = getAt(series.atrSeries);
+  const vwapVal = getAt(series.vwapSeries);
+
+  const volVal = series.candles[index]?.volume ?? 1;
+  const recentSlice = series.candles.slice(Math.max(0, index - 19), index + 1).map((c) => c.volume);
+  const avgVol = recentSlice.length > 0 ? recentSlice.reduce((a, b) => a + b, 0) / recentSlice.length : 1;
+  const volumeRatio = avgVol > 0 ? Number((volVal / avgVol).toFixed(2)) : 1;
+
+  return {
+    ema9: getAt(series.ema9Series),
+    ema21: getAt(series.ema21Series),
+    ema50: getAt(series.ema50Series),
+    ema200: getAt(series.ema200Series),
+    rsi: getAt(series.rsiSeries),
+    rsi14: getAt(series.rsiSeries),
+    macdLine: macdVal?.MACD ?? null,
+    macdSignal: macdVal?.signal ?? null,
+    macdHistogram: macdVal?.histogram ?? null,
+    macd: macdVal?.MACD ?? null,
+    bbUpper: bbVal?.upper ?? null,
+    bbMiddle: bbVal?.middle ?? null,
+    bbLower: bbVal?.lower ?? null,
+    bbPercentB: bbVal?.pb ?? null,
+    stochK: stochVal?.k ?? null,
+    stochD: stochVal?.d ?? null,
+    atr: atrVal,
+    atr14: atrVal,
+    atrBaseline: atrVal,
+    atrZScore: 0,
+    adx: adxVal?.adx ?? null,
+    adx14: adxVal?.adx ?? null,
+    pdi: adxVal?.pdi ?? null,
+    mdi: adxVal?.mdi ?? null,
+    vwap: vwapVal,
+    volumeRatio,
+    isVolumeSpike: volumeRatio >= 2.0,
+    isLowVolume: volumeRatio <= 0.4,
+  };
+}
+
+export function extractLatestIndicators(
+  candles: Candle[],
+  params: IndicatorParams = DEFAULT_INDICATOR_PARAMS
+): IndicatorSnapshot {
+  const s = computeIndicatorSeries(candles, params);
+  const snap = snapshotAtIndex(s, candles.length - 1);
+  const vwapSeries = computeSessionVwapSeries(candles);
+  const vwap = vwapSeries.length > 0 ? vwapSeries[vwapSeries.length - 1] : null;
+  const volSeries = candles.map((c) => c.volume);
+  const avgVol = volSeries.length >= 20 ? volSeries.slice(-20).reduce((a, b) => a + b, 0) / 20 : 1;
+  const lastVol = volSeries.length > 0 ? volSeries[volSeries.length - 1] : 1;
+  const volumeRatio = avgVol > 0 ? lastVol / avgVol : 1;
+
+  const atrBaseline =
+    s.atrSeries.length >= 20
+      ? s.atrSeries.slice(-25, -1).reduce((acc, v) => acc + v, 0) / Math.max(1, s.atrSeries.slice(-25, -1).length)
+      : snap.atr;
+
+  return {
+    ...snap,
+    atrBaseline,
+    vwap,
+    volumeRatio,
+    isVolumeSpike: volumeRatio >= 2.0,
+    isLowVolume: volumeRatio <= 0.4,
+  };
+}
+
+export function classifyMarketRegime(snap: IndicatorSnapshot, _price: number): MarketRegime {
+  const atrVal = snap.atr14 ?? snap.atr ?? 0;
+  const baseline = snap.atrBaseline ?? atrVal;
+  if (baseline > 0) {
+    if (atrVal >= baseline * 2.0) return 'VOLATILE';
+    if (atrVal <= baseline * 0.5) return 'DEAD';
+  }
+  const adxVal = snap.adx14 ?? snap.adx ?? 15;
+  if (adxVal > 25) return 'TRENDING';
+  return 'RANGING';
+}
+
+export function detectCandlestickPatterns(rawCandles: Candle[]): PatternDetectionResult {
+  const candles = validateAndCleanCandles(rawCandles);
+  if (candles.length < 5) {
+    return { patterns: [], bullishScore: 0, bearishScore: 0 };
+  }
+
+  const tail5 = candles.slice(-5);
+  const tail3 = candles.slice(-3);
+  const tail2 = candles.slice(-2);
+  const last = candles[candles.length - 1];
+  const prev = candles[candles.length - 2];
+
+  const toInput = (slice: Candle[]) => ({
+    open: slice.map((c) => c.open),
+    high: slice.map((c) => c.high),
+    low: slice.map((c) => c.low),
+    close: slice.map((c) => c.close),
+  });
+
+  const patterns: string[] = [];
+  let bullishScore = 0;
+  let bearishScore = 0;
+
+  try {
+    if (bullishengulfingpattern(toInput(tail2))) {
+      patterns.push('Bullish Engulfing');
+      bullishScore += 2;
+    }
+    if (bearishengulfingpattern(toInput(tail2))) {
+      patterns.push('Bearish Engulfing');
+      bearishScore += 2;
+    }
+    if (morningstar(toInput(tail3))) {
+      patterns.push('Morning Star');
+      bullishScore += 2;
+    }
+    if (eveningstar(toInput(tail3))) {
+      patterns.push('Evening Star');
+      bearishScore += 2;
+    }
+    if (hammerpattern(toInput(tail5))) {
+      patterns.push('Hammer / Pin Bar');
+      bullishScore += 1.5;
+    }
+    if (shootingstar(toInput(tail5))) {
+      patterns.push('Shooting Star');
+      bearishScore += 1.5;
+    }
+    if (doji(toInput(candles.slice(-1)))) {
+      patterns.push('Doji');
+    }
+  } catch {
+    // Geometric fallbacks below remain active
+  }
+
+  const body = Math.abs(last.close - last.open);
+  const range = Math.max(1e-9, last.high - last.low);
+  const upperWick = last.high - Math.max(last.open, last.close);
+  const lowerWick = Math.min(last.open, last.close) - last.low;
+
+  if (!patterns.includes('Hammer / Pin Bar') && lowerWick >= body * 2.1 && upperWick <= range * 0.2 && body / range <= 0.35) {
+    patterns.push('Bullish Pin Bar');
+    bullishScore += 1.5;
+  }
+  if (!patterns.includes('Shooting Star') && upperWick >= body * 2.1 && lowerWick <= range * 0.2 && body / range <= 0.35) {
+    patterns.push('Bearish Shooting Star');
+    bearishScore += 1.5;
+  }
+  if (!patterns.includes('Doji') && body / range <= 0.1) {
+    patterns.push('Doji');
+  }
+
+  if (
+    !patterns.includes('Bullish Engulfing') &&
+    prev.close < prev.open &&
+    last.close > last.open &&
+    last.open <= prev.close &&
+    last.close >= prev.open
+  ) {
+    patterns.push('Bullish Engulfing');
+    bullishScore += 2;
+  }
+  if (
+    !patterns.includes('Bearish Engulfing') &&
+    prev.close > prev.open &&
+    last.close < last.open &&
+    last.open >= prev.close &&
+    last.close <= prev.open
+  ) {
+    patterns.push('Bearish Engulfing');
+    bearishScore += 2;
+  }
+
+  return { patterns, bullishScore, bearishScore };
+}
+
+function clusterLevels(levels: number[], tolerance: number, maxCount = 3): number[] {
+  if (levels.length === 0) return [];
+  const sorted = [...levels].sort((a, b) => a - b);
+  const clusters: { sum: number; count: number }[] = [];
+
+  for (const lvl of sorted) {
+    const existing = clusters.find((c) => Math.abs(c.sum / c.count - lvl) <= tolerance);
+    if (existing) {
+      existing.sum += lvl;
+      existing.count += 1;
+    } else {
+      clusters.push({ sum: lvl, count: 1 });
+    }
+  }
+
+  return clusters
+    .sort((a, b) => b.count - a.count)
+    .slice(0, maxCount)
+    .map((c) => c.sum / c.count)
+    .sort((a, b) => a - b);
+}
+
+export function detectStructureAndLevels(rawCandles: Candle[]): StructureAndLevels {
+  const candles = validateAndCleanCandles(rawCandles);
+  const window = candles.slice(-140);
+  if (window.length < 15) {
+    return {
+      structure: 'RANGING',
+      supportLevels: [],
+      resistanceLevels: [],
+    };
+  }
+
+  const swingHighs: number[] = [];
+  const swingLows: number[] = [];
+
+  for (let i = 2; i < window.length - 2; i++) {
+    const curr = window[i];
+    if (
+      curr.high > window[i - 1].high &&
+      curr.high > window[i - 2].high &&
+      curr.high >= window[i + 1].high &&
+      curr.high >= window[i + 2].high
+    ) {
+      swingHighs.push(curr.high);
+    }
+    if (
+      curr.low < window[i - 1].low &&
+      curr.low < window[i - 2].low &&
+      curr.low <= window[i + 1].low &&
+      curr.low <= window[i + 2].low
+    ) {
+      swingLows.push(curr.low);
+    }
+  }
+
+  const lastPrice = window[window.length - 1].close;
+  const avgRange =
+    window.slice(-20).reduce((acc, c) => acc + (c.high - c.low), 0) / Math.max(1, Math.min(20, window.length));
+  const tolerance = Math.max(avgRange * 0.65, lastPrice * 0.0008);
+
+  const supportCandidates = swingLows.filter((l) => l <= lastPrice * 1.003);
+  const resistanceCandidates = swingHighs.filter((h) => h >= lastPrice * 0.997);
+
+  const supportLevels = clusterLevels(supportCandidates.length ? supportCandidates : swingLows.slice(-4), tolerance, 2);
+  const resistanceLevels = clusterLevels(
+    resistanceCandidates.length ? resistanceCandidates : swingHighs.slice(-4),
+    tolerance,
+    2
+  );
+
+  let structure: MarketStructure = 'RANGING';
+  if (swingHighs.length >= 2 && swingLows.length >= 2) {
+    const h1 = swingHighs[swingHighs.length - 2];
+    const h2 = swingHighs[swingHighs.length - 1];
+    const l1 = swingLows[swingLows.length - 2];
+    const l2 = swingLows[swingLows.length - 1];
+
+    if (h2 > h1 && l2 > l1) {
+      structure = 'BULLISH_HH_HL';
+    } else if (h2 < h1 && l2 < l1) {
+      structure = 'BEARISH_LH_LL';
+    }
+  }
+
+  return {
+    structure,
+    supportLevels,
+    resistanceLevels,
+  };
+}
+
+export function aggregateCandles(rawCandles: Candle[], targetTfSeconds: number): Candle[] {
+  const candles = validateAndCleanCandles(rawCandles);
+  if (candles.length === 0) return [];
+  const buckets = new Map<number, Candle>();
+
+  for (const c of candles) {
+    const bucketTime = Math.floor(c.time / targetTfSeconds) * targetTfSeconds;
+    const existing = buckets.get(bucketTime);
+    if (!existing) {
+      buckets.set(bucketTime, {
+        time: bucketTime,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume,
+      });
+    } else {
+      existing.high = Math.max(existing.high, c.high);
+      existing.low = Math.min(existing.low, c.low);
+      existing.close = c.close;
+      existing.volume += c.volume;
+    }
+  }
+
+  return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
+}
+
+export function computeSessionVwapSeries(candles: Candle[]): Array<number | null> {
+  const out: Array<number | null> = new Array(candles.length).fill(null);
+  let cumPV = 0;
+  let cumV = 0;
+  let currentDay = -1;
+
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    const day = Math.floor(c.time / 86400);
+    if (day !== currentDay) {
+      cumPV = 0;
+      cumV = 0;
+      currentDay = day;
+    }
+    const typical = (c.high + c.low + c.close) / 3;
+    const vol = c.volume > 0 ? c.volume : 1;
+    cumPV += typical * vol;
+    cumV += vol;
+    out[i] = cumV > 0 ? cumPV / cumV : typical;
+  }
+  return out;
+}

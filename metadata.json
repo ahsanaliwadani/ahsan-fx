@@ -1,0 +1,6 @@
+{
+  "name": "Ahsan FX",
+  "description": "Real-time forex market analysis, multi-timeframe technical indicator engine, and 5-second deterministic signal evaluation platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
