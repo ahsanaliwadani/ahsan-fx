@@ -16,9 +16,9 @@ const AhsanFxLogo: React.FC = () => (
   <img
     src="/ahsan-fx-logo.png"
     alt="Ahsan FX Logo"
-    width={30}
-    height={30}
-    className="w-[30px] h-[30px] rounded-full object-cover ring-1 ring-amber-400/55 shadow-[0_0_12px_rgba(245,158,11,0.28)] shrink-0"
+    width={38}
+    height={38}
+    className="w-[38px] h-[38px] rounded-full object-cover ring-2 ring-amber-400/65 shadow-[0_0_16px_rgba(245,158,11,0.38)] shrink-0"
   />
 );
 
