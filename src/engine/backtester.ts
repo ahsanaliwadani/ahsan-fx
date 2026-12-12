@@ -65,6 +65,9 @@ export function runStrategyBacktest(options: {
     };
   }
 
+  const entryTfSec =
+    timeframe === '5s' ? 5 : timeframe === '30s' ? 30 : timeframe === '1m' ? 60 : timeframe === '5m' ? 300 : 900;
+
   const bars30s = timeframe === '5s' ? aggregateCandles(candles, 30) : candles;
   const bars1m = timeframe === '5s' || timeframe === '30s' ? aggregateCandles(candles, 60) : candles;
   const bars5m = timeframe === '5s' || timeframe === '30s' || timeframe === '1m' ? aggregateCandles(candles, 300) : candles;
@@ -86,15 +89,32 @@ export function runStrategyBacktest(options: {
   const allTrades: BacktestTradeSample[] = [];
   const warmup = Math.min(220, Math.max(80, Math.floor(candles.length * 0.3)));
 
+  let idx30s = 0;
+  let idx1m = 0;
+  let idx5m = 0;
+  let idx15m = 0;
+
+  const advanceClosedSlice = (arr: Candle[], cursor: number, hSec: number, closeBoundary: number): [number, Candle[]] => {
+    while (cursor < arr.length && arr[cursor].time + hSec <= closeBoundary) {
+      cursor++;
+    }
+    return [cursor, arr.slice(Math.max(0, cursor - 120), cursor)];
+  };
+
   for (let i = warmup; i < candles.length - expiryBars; i += Math.max(1, stepBars)) {
     const windowSlice = candles.slice(Math.max(0, i - 240), i + 1);
     const currentBar = windowSlice[windowSlice.length - 1];
     const cutoffTime = currentBar.time;
+    const closeBoundary = cutoffTime + entryTfSec;
 
-    const slice30s = bars30s.filter((b) => b.time <= cutoffTime).slice(-120);
-    const slice1m = bars1m.filter((b) => b.time <= cutoffTime).slice(-120);
-    const slice5m = bars5m.filter((b) => b.time <= cutoffTime).slice(-120);
-    const slice15m = bars15m.filter((b) => b.time <= cutoffTime).slice(-120);
+    let slice30s: Candle[];
+    let slice1m: Candle[];
+    let slice5m: Candle[];
+    let slice15m: Candle[];
+    [idx30s, slice30s] = advanceClosedSlice(bars30s, idx30s, 30, closeBoundary);
+    [idx1m, slice1m] = advanceClosedSlice(bars1m, idx1m, 60, closeBoundary);
+    [idx5m, slice5m] = advanceClosedSlice(bars5m, idx5m, 300, closeBoundary);
+    [idx15m, slice15m] = advanceClosedSlice(bars15m, idx15m, 900, closeBoundary);
 
     const sig = analyzeMarketSignal({
       pair,

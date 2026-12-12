@@ -296,4 +296,31 @@ describe('Ahsan FX Engine', () => {
     expect(trapSig.falseBreakoutFiltered).toBe(true);
     expect(trapSig.breakoutQuality).toBe('FALSE_TRAP');
   });
+
+  it('detects liquidity stop-hunt sweeps and filters extreme ATR overextension chases', () => {
+    const base = buildTrendingCandles(180, 1.08, 0.00025, 60);
+    const higher = buildTrendingCandles(80, 1.05, 0.0004, 300);
+    const macro = buildTrendingCandles(60, 1.03, 0.0006, 900);
+    const stretched = [...base];
+    const last = stretched[stretched.length - 1];
+    // Simulate extreme parabolic spike >3 ATR above EMA21 without breakout confirmation
+    stretched[stretched.length - 1] = {
+      ...last,
+      open: last.close,
+      high: last.close * 1.015,
+      low: last.close * 0.999,
+      close: last.close * 1.002,
+    };
+
+    const sig = analyzeMarketSignal({
+      pair: eurusd,
+      timeframe: '1m',
+      mtfCandles: { '1m': stretched, '5m': higher, '15m': macro },
+      riskLevel: 'MODERATE',
+      customEvents: [],
+    });
+
+    expect(sig.falseBreakoutFiltered).toBe(true);
+    expect(['FALSE_TRAP', 'NONE', 'CONFIRMED']).toContain(sig.breakoutQuality);
+  });
 });

@@ -20,6 +20,7 @@ import {
 import { analyzeMarketSignal, LiveTickPoint, rankPairs } from '../engine/analyzer';
 import { runStrategyBacktest } from '../engine/backtester';
 import { DEFAULT_INDICATOR_PARAMS, DEFAULT_RISK_SETTINGS, getPairById, TRADING_PAIRS } from '../engine/constants';
+import { aggregateCandles } from '../engine/indicators';
 import { deriveSubMinuteFrom1mCandles, timeframeSeconds } from '../services/demoFeed';
 import { fetchCandlesForPair, fetchLiveTickerForPair } from '../services/marketFeed';
 import { playSignalChime, sendBrowserSignalNotification } from '../services/alerts';
@@ -145,6 +146,9 @@ interface AnalyzerState {
 
 let botAnalysisTimers: Array<ReturnType<typeof setTimeout>> = [];
 let pollInFlight = false;
+const lastLoadedAtByPair: Record<string, number> = {};
+const lastTickAtByPair: Record<string, number> = {};
+const tickerFailStreakByPair: Record<string, number> = {};
 
 function clearBotAnalysisTimers() {
   for (const timer of botAnalysisTimers) {
@@ -246,7 +250,12 @@ export const useAnalyzerStore = create<AnalyzerState>()(
           aiExplanation: { key: '', text: null, loading: false, error: null },
         });
 
-        void get().loadPairData(targetPairId);
+        const hasFreshCandles =
+          Boolean(get().candlesByPair[targetPairId]?.['1m']?.length) &&
+          Date.now() - (lastLoadedAtByPair[targetPairId] ?? 0) < 30_000;
+        if (!hasFreshCandles) {
+          void get().loadPairData(targetPairId);
+        }
         get().recomputeAllSignals();
 
         botAnalysisTimers.push(
@@ -572,9 +581,12 @@ export const useAnalyzerStore = create<AnalyzerState>()(
         await get().loadPairData(selected);
 
         const others = TRADING_PAIRS.filter((p) => p.id !== selected);
-        for (let i = 0; i < others.length; i += 3) {
-          const batch = others.slice(i, i + 3);
+        for (let i = 0; i < others.length; i += 2) {
+          const batch = others.slice(i, i + 2);
           await Promise.allSettled(batch.map((pair) => get().loadPairData(pair.id)));
+          if (i + 2 < others.length) {
+            await new Promise((resolve) => setTimeout(resolve, 140));
+          }
         }
         get().recomputeAllSignals();
       },
@@ -589,17 +601,14 @@ export const useAnalyzerStore = create<AnalyzerState>()(
           },
         }));
 
-        const [r1m, r5m, r15m] = await Promise.all([
-          fetchCandlesForPair({ pair, timeframe: '1m', limit: 1000 }),
-          fetchCandlesForPair({ pair, timeframe: '5m', limit: 1000 }),
-          fetchCandlesForPair({ pair, timeframe: '15m', limit: 1000 }),
-        ]);
-
+        // Fetch 1m first so server-side Forex 5m/15m caches pre-populate without extra upstream requests
+        const r1m = await fetchCandlesForPair({ pair, timeframe: '1m', limit: 1000 });
         if (r1m.source === 'ERROR' || r1m.candles.length === 0) {
+          const hasExisting = Boolean(get().candlesByPair[pairId]?.['1m']?.length);
           set((state) => ({
             feedSourceByPair: {
               ...state.feedSourceByPair,
-              [pairId]: 'ERROR',
+              [pairId]: hasExisting ? state.feedSourceByPair[pairId] : 'ERROR',
             },
             feedErrorByPair: {
               ...state.feedErrorByPair,
@@ -610,6 +619,26 @@ export const useAnalyzerStore = create<AnalyzerState>()(
           get().recomputeAllSignals();
           return;
         }
+
+        let candles5m: Candle[] = [];
+        let candles15m: Candle[] = [];
+
+        // Background Forex pairs derive 5m/15m from 1m locally so server & upstream rate limits stay low;
+        // selected pair fetches 5m/15m (hitting server pre-populated cache for 0ms response).
+        if (pair.assetClass === 'FOREX' && pairId !== get().selectedPairId) {
+          candles5m = aggregateCandles(r1m.candles, 300);
+          candles15m = aggregateCandles(r1m.candles, 900);
+        } else {
+          const [r5m, r15m] = await Promise.all([
+            fetchCandlesForPair({ pair, timeframe: '5m', limit: 1000 }),
+            fetchCandlesForPair({ pair, timeframe: '15m', limit: 1000 }),
+          ]);
+          candles5m = r5m.candles.length > 0 ? r5m.candles : aggregateCandles(r1m.candles, 300);
+          candles15m = r15m.candles.length > 0 ? r15m.candles : aggregateCandles(r1m.candles, 900);
+        }
+
+        lastLoadedAtByPair[pairId] = Date.now();
+        tickerFailStreakByPair[pairId] = 0;
 
         const derived5s = deriveSubMinuteFrom1mCandles(r1m.candles, 5, pair, 1000);
         const derived30s = deriveSubMinuteFrom1mCandles(r1m.candles, 30, pair, 1000);
@@ -632,7 +661,11 @@ export const useAnalyzerStore = create<AnalyzerState>()(
           const existingMtf = state.candlesByPair[pairId];
           const c5s = mergeLiveSubBars(derived5s, existingMtf?.['5s']);
           const c30s = mergeLiveSubBars(derived30s, existingMtf?.['30s']);
-          const latestPrice = state.livePriceByPair[pairId] ?? r1m.candles[r1m.candles.length - 1].close;
+          const hasFreshTick = Date.now() - (lastTickAtByPair[pairId] ?? 0) < 15_000;
+          const latestPrice =
+            hasFreshTick && state.livePriceByPair[pairId]
+              ? state.livePriceByPair[pairId]
+              : r1m.candles[r1m.candles.length - 1].close;
 
           return {
             candlesByPair: {
@@ -641,8 +674,8 @@ export const useAnalyzerStore = create<AnalyzerState>()(
                 '5s': c5s,
                 '30s': c30s,
                 '1m': r1m.candles,
-                '5m': r5m.candles.length > 0 ? r5m.candles : r1m.candles,
-                '15m': r15m.candles.length > 0 ? r15m.candles : r5m.candles.length > 0 ? r5m.candles : r1m.candles,
+                '5m': candles5m.length > 0 ? candles5m : r1m.candles,
+                '15m': candles15m.length > 0 ? candles15m : candles5m.length > 0 ? candles5m : r1m.candles,
               },
             },
             livePriceByPair: {
@@ -685,6 +718,7 @@ export const useAnalyzerStore = create<AnalyzerState>()(
 
           const tick = await fetchLiveTickerForPair(pair);
           if (tick.price !== null) {
+            tickerFailStreakByPair[pair.id] = 0;
             get().applyLivePriceTick(pair.id, tick.price, tick.timeSec, Date.now());
             set((state) => ({
               feedSourceByPair: { ...state.feedSourceByPair, [pair.id]: tick.source },
@@ -694,13 +728,17 @@ export const useAnalyzerStore = create<AnalyzerState>()(
               get().recomputeAllSignals();
             }
           } else {
-            set((state) => ({
-              feedSourceByPair: { ...state.feedSourceByPair, [pair.id]: 'ERROR' },
-              feedErrorByPair: {
-                ...state.feedErrorByPair,
-                [pair.id]: tick.error || `Network error: Unable to reach live feed for ${pair.symbol}.`,
-              },
-            }));
+            const streak = (tickerFailStreakByPair[pair.id] ?? 0) + 1;
+            tickerFailStreakByPair[pair.id] = streak;
+            if (streak >= 3) {
+              set((state) => ({
+                feedSourceByPair: { ...state.feedSourceByPair, [pair.id]: 'ERROR' },
+                feedErrorByPair: {
+                  ...state.feedErrorByPair,
+                  [pair.id]: tick.error || `Network error: Unable to reach live feed for ${pair.symbol}.`,
+                },
+              }));
+            }
           }
         } finally {
           pollInFlight = false;
@@ -710,6 +748,7 @@ export const useAnalyzerStore = create<AnalyzerState>()(
       applyLivePriceTick: (pairId, price, timeSec = Math.floor(Date.now() / 1000), timeMs = Date.now()) => {
         const pair = getPairById(pairId);
         const rounded = Number(price.toFixed(pair.digits));
+        lastTickAtByPair[pairId] = timeMs;
         set((state) => {
           const prevTicks = state.liveTicksByPair[pairId] ?? [];
           const nextTicks = [...prevTicks, { price: rounded, timeMs }].slice(-80);

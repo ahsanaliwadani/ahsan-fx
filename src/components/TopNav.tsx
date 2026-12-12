@@ -38,7 +38,6 @@ export const TopNav: React.FC = () => {
   const updateSettings = useAnalyzerStore((s) => s.updateSettings);
   const feedSourceByPair = useAnalyzerStore((s) => s.feedSourceByPair);
   const selectedPairId = useAnalyzerStore((s) => s.selectedPairId);
-  const binanceWsConnected = useAnalyzerStore((s) => s.binanceWsConnected);
 
   const activeSource = feedSourceByPair[selectedPairId] ?? 'LOADING';
   const isError = activeSource === 'ERROR';
@@ -50,17 +49,7 @@ export const TopNav: React.FC = () => {
     { id: 'settings', label: 'Settings', icon: <SlidersHorizontal className="w-4 h-4" /> },
   ];
 
-  const feedLabel = isError
-    ? 'NETWORK ERROR'
-    : isLoading
-      ? 'CONNECTING'
-      : activeSource === 'TWELVE_DATA'
-        ? 'TWELVE DATA'
-        : activeSource === 'LIVE_FOREX'
-          ? 'LIVE FOREX'
-          : binanceWsConnected
-            ? 'BINANCE LIVE'
-            : 'BINANCE REST';
+  const feedLabel = isError ? 'NETWORK ERROR' : isLoading ? 'CONNECTING' : 'LIVE';
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#060B16]/95 backdrop-blur-md">

@@ -507,6 +507,52 @@ export function computeVolumeRatio(
   return { ratio: lastVol / avgVol, hasRealVolume: true };
 }
 
+/**
+ * Ordinary Least Squares linear regression slope (price change per bar) over last `period` bars.
+ * Filters single-bar candle noise to reveal true directional drift.
+ */
+export function computeLinearRegressionSlope(rawCandles: Candle[], period = 14): number {
+  const candles = validateAndCleanCandles(rawCandles);
+  if (candles.length < period || period < 3) return 0;
+  const slice = candles.slice(-period);
+  const n = slice.length;
+  let sumX = 0;
+  let sumY = 0;
+  let sumXY = 0;
+  let sumXX = 0;
+  for (let i = 0; i < n; i++) {
+    const y = slice[i].close;
+    sumX += i;
+    sumY += y;
+    sumXY += i * y;
+    sumXX += i * i;
+  }
+  const denom = n * sumXX - sumX * sumX;
+  if (denom === 0) return 0;
+  return (n * sumXY - sumX * sumY) / denom;
+}
+
+/**
+ * Signed multi-bar orderflow candle body control imbalance in [-1, +1].
+ * Measures net buyer vs seller body dominance weighted toward the most recent closed bars.
+ */
+export function computeOrderflowImbalance(rawCandles: Candle[], lookback = 3): number {
+  const candles = validateAndCleanCandles(rawCandles);
+  if (candles.length === 0) return 0;
+  const slice = candles.slice(-lookback);
+  let weightedSum = 0;
+  let weightTotal = 0;
+  for (let i = 0; i < slice.length; i++) {
+    const c = slice[i];
+    const range = Math.max(1e-9, c.high - c.low);
+    const delta = (c.close - c.open) / range;
+    const w = i + 1;
+    weightedSum += delta * w;
+    weightTotal += w;
+  }
+  return weightTotal > 0 ? Math.max(-1, Math.min(1, weightedSum / weightTotal)) : 0;
+}
+
 export interface BreakoutDiagnostics {
   isUpBreakoutAttempt: boolean;
   isDownBreakoutAttempt: boolean;
@@ -514,6 +560,9 @@ export interface BreakoutDiagnostics {
   falseBreakoutDown: boolean;
   confirmedBreakoutUp: boolean;
   confirmedBreakoutDown: boolean;
+  liquiditySweepUp: boolean;
+  liquiditySweepDown: boolean;
+  isVolatilitySqueeze: boolean;
   bullishDivergence: boolean;
   bearishDivergence: boolean;
   efficiencyRatio: number;
@@ -525,11 +574,24 @@ export function detectBreakoutQuality(
   rawCandles: Candle[],
   rsiSeries: number[],
   atrVal: number,
-  bbPercentB: number
+  bbPercentB: number,
+  bbSeries: Array<{ upper: number; middle: number; lower: number }> = []
 ): BreakoutDiagnostics {
   const candles = validateAndCleanCandles(rawCandles);
   const efficiencyRatio = computeEfficiencyRatio(candles, 10);
   const { ratio: volumeRatio, hasRealVolume } = computeVolumeRatio(candles, 20);
+
+  let isVolatilitySqueeze = false;
+  if (bbSeries.length >= 20) {
+    const widths = bbSeries
+      .slice(-20)
+      .map((b) => (b.middle > 0 ? (b.upper - b.lower) / b.middle : 0));
+    const currentWidth = widths[widths.length - 1] ?? 0;
+    const avgWidth = widths.reduce((acc, v) => acc + v, 0) / widths.length;
+    if (avgWidth > 0 && currentWidth < avgWidth * 0.65) {
+      isVolatilitySqueeze = true;
+    }
+  }
 
   if (candles.length < 16) {
     return {
@@ -539,6 +601,9 @@ export function detectBreakoutQuality(
       falseBreakoutDown: false,
       confirmedBreakoutUp: false,
       confirmedBreakoutDown: false,
+      liquiditySweepUp: false,
+      liquiditySweepDown: false,
+      isVolatilitySqueeze,
       bullishDivergence: false,
       bearishDivergence: false,
       efficiencyRatio,
@@ -626,6 +691,18 @@ export function detectBreakoutQuality(
 
   const falseBreakoutDown = failedHoldDown || weakDownMomentum || (bbPercentB <= 0.06 && lowerWick > body * 1.05 && bullishDivergence);
 
+  const liquiditySweepUp =
+    last.high > rangeHigh + atrVal * 0.05 &&
+    last.close < rangeHigh &&
+    clv <= 0.45 &&
+    upperWick > Math.max(body * 1.35, range * 0.42);
+
+  const liquiditySweepDown =
+    last.low < rangeLow - atrVal * 0.05 &&
+    last.close > rangeLow &&
+    clv >= 0.55 &&
+    lowerWick > Math.max(body * 1.35, range * 0.42);
+
   const confirmedBreakoutUp =
     isUpBreakoutAttempt &&
     !falseBreakoutUp &&
@@ -651,6 +728,9 @@ export function detectBreakoutQuality(
     falseBreakoutDown,
     confirmedBreakoutUp,
     confirmedBreakoutDown,
+    liquiditySweepUp,
+    liquiditySweepDown,
+    isVolatilitySqueeze,
     bullishDivergence,
     bearishDivergence,
     efficiencyRatio,

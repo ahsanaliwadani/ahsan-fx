@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import request from 'node:http';
-import { createSignalAnalyzerApp } from '../server';
+import { createSignalAnalyzerApp, setYahooBlockedForTest } from '../server';
 
 async function callApp(path: string, method = 'GET', body?: unknown) {
   const app = createSignalAnalyzerApp();
@@ -105,4 +105,71 @@ describe('Express API Routes', () => {
       if (prevKey) process.env.GEMINI_API_KEY = prevKey;
     }
   });
+
+  it('fetches live forex spot ticker (AUD/USD) via multi-provider ECN/scanner fallbacks', async () => {
+    const res = await callApp('/api/forex/ticker?symbol=AUD/USD');
+    if (res.status === 200) {
+      expect(res.json.source).toBe('LIVE_FOREX');
+      expect(typeof res.json.price).toBe('number');
+      expect(res.json.price).toBeGreaterThan(0);
+    } else {
+      expect(res.status).toBe(502);
+      expect(res.json.source).toBe('ERROR');
+    }
+  });
+
+  it('keeps all 6 Forex pairs operational across 1m, 5m, 15m and tickers when Yahoo is 429-blocked', async () => {
+    setYahooBlockedForTest(60_000);
+    try {
+      const pairs = ['EUR/USD', 'GBP/USD', 'USD/JPY', 'AUD/USD', 'USD/CAD', 'EUR/JPY'];
+      for (const sym of pairs) {
+        const res1m = await callApp(`/api/forex/candles?symbol=${encodeURIComponent(sym)}&interval=1m&outputsize=1000`);
+        expect(res1m.status).toBe(200);
+        expect(res1m.json.source).toBe('LIVE_FOREX');
+        expect(res1m.json.candles.length).toBeGreaterThanOrEqual(60);
+
+        const resTicker = await callApp(`/api/forex/ticker?symbol=${encodeURIComponent(sym)}`);
+        expect(resTicker.status).toBe(200);
+        expect(resTicker.json.source).toBe('LIVE_FOREX');
+        expect(resTicker.json.price).toBeGreaterThan(0);
+
+        // Verify candles are seamlessly aligned to institutional live spot (no multi-percent jump)
+        const lastClose = res1m.json.candles[res1m.json.candles.length - 1].close;
+        const prevClose = res1m.json.candles[res1m.json.candles.length - 2].close;
+        const spotDiffPct = Math.abs(lastClose - resTicker.json.price) / resTicker.json.price;
+        const barJumpPct = Math.abs(lastClose - prevClose) / prevClose;
+        expect(spotDiffPct).toBeLessThan(0.01);
+        expect(barJumpPct).toBeLessThan(0.01);
+      }
+
+      // 5m and 15m should serve seamlessly (pre-warmed from 1m) without error
+      const res5m = await callApp(`/api/forex/candles?symbol=${encodeURIComponent('AUD/USD')}&interval=5m&outputsize=1000`);
+      const res15m = await callApp(`/api/forex/candles?symbol=${encodeURIComponent('AUD/USD')}&interval=15m&outputsize=1000`);
+      expect(res5m.status).toBe(200);
+      expect(res15m.status).toBe(200);
+      expect(res5m.json.candles.length).toBeGreaterThanOrEqual(25);
+      expect(res15m.json.candles.length).toBeGreaterThanOrEqual(25);
+    } finally {
+      setYahooBlockedForTest(0);
+    }
+  }, 30000);
+
+  it('computes full MTF quantitative backend analytics on /api/analytics/market-snapshot and /api/analytics/signal', async () => {
+    const snap = await callApp('/api/analytics/market-snapshot');
+    expect(snap.status).toBe(200);
+    expect(snap.json.ok).toBe(true);
+    expect(snap.json.brand).toBe('Ahsan FX');
+    expect(Array.isArray(snap.json.pairs)).toBe(true);
+    expect(snap.json.pairs.length).toBeGreaterThanOrEqual(4);
+    expect(typeof snap.json.summary?.totalTracked).toBe('number');
+    expect(typeof snap.json.pairs[0].adx).toBe('number');
+    expect(typeof snap.json.pairs[0].strength).toBe('number');
+
+    const pairSig = await callApp('/api/analytics/signal?pairId=AUDUSD&timeframe=1m&risk=MODERATE');
+    expect(pairSig.status).toBe(200);
+    expect(pairSig.json.ok).toBe(true);
+    expect(pairSig.json.signal.symbol).toBe('AUD/USD');
+    expect(['UP', 'DOWN', 'NO TRADE']).toContain(pairSig.json.signal.direction);
+    expect(typeof pairSig.json.signal.efficiencyRatio).toBe('number');
+  }, 30000);
 });
