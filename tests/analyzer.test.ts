@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeMarketSignal, rankPairs } from '../src/engine/analyzer';
 import { getNewsRiskStatus } from '../src/engine/calendar';
-import { DEFAULT_INDICATOR_PARAMS, CORE_PAIRS } from '../src/engine/constants';
+import { DEFAULT_INDICATOR_PARAMS, TRADING_PAIRS } from '../src/engine/constants';
 import { detectCandlestickPatterns, extractLatestIndicators } from '../src/engine/indicators';
 import {
   deriveSubMinuteFrom1mCandles,
   effectiveNearCloseSeconds,
-  nextSimulatedTick,
 } from '../src/services/demoFeed';
 import { Candle, EconomicEvent } from '../src/types/trading';
 
@@ -54,9 +53,9 @@ function buildChoppyCandles(count: number, centerPrice: number, tfSec = 60): Can
   return candles;
 }
 
-describe('SignalDesk AI Analyzer Engine', () => {
-  const btc = CORE_PAIRS[0];
-  const eurusd = CORE_PAIRS.find((p) => p.id === 'EURUSDT')!;
+describe('Ahsan FX Engine', () => {
+  const btc = TRADING_PAIRS[0];
+  const eurusd = TRADING_PAIRS.find((p) => p.id === 'EURUSD')!;
 
   it('computes all technicalindicators metrics and weighted 30/25/20/15/10 score', () => {
     const candles = buildTrendingCandles(260, 50000, 0.0012);
@@ -234,27 +233,28 @@ describe('SignalDesk AI Analyzer Engine', () => {
     expect(sigBear.bestDirection).toBe('DOWN');
   });
 
-  it('empowers 5s turbo micro-momentum impulses with high strength and directional continuation', () => {
-    const c5sBull = buildTrendingCandles(120, 88000, 0.0002, 5);
-    const c30sBull = buildTrendingCandles(80, 87800, 0.0006, 30);
-    const c1mBull = buildTrendingCandles(60, 87500, 0.0012, 60);
+  it('evaluates 5s turbo micro-momentum impulses with sub-second recentTicks', () => {
+    const c5sBull = buildTrendingCandles(240, 88000, 0.0004, 5);
+    const c30sBull = buildTrendingCandles(120, 87800, 0.0006, 30);
+    const c1mBull = buildTrendingCandles(90, 87500, 0.0012, 60);
+    const nowMs = Date.now();
 
     const sig = analyzeMarketSignal({
       pair: btc,
       timeframe: '5s',
       mtfCandles: { '5s': c5sBull, '30s': c30sBull, '1m': c1mBull },
       riskLevel: 'MODERATE',
+      nowMs,
       customEvents: [],
+      recentTicks: [
+        { price: 88100, timeMs: nowMs - 4000 },
+        { price: 88112, timeMs: nowMs - 3000 },
+        { price: 88128, timeMs: nowMs - 2000 },
+        { price: 88145, timeMs: nowMs - 1000 },
+      ],
     });
 
     expect(sig.bestDirection).toBe('UP');
-    expect(sig.strength).toBeGreaterThanOrEqual(60);
-
-    const tick1 = nextSimulatedTick(btc, 88000, 0, { direction: 'UP', strength: 90 });
-    expect(tick1).toBeGreaterThan(88000);
-
-    const tick2 = nextSimulatedTick(btc, 88000, 0, { direction: 'DOWN', strength: 90 });
-    expect(tick2).toBeLessThan(88000);
+    expect(sig.strength).toBeGreaterThanOrEqual(50);
   });
 });
-

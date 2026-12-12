@@ -11,12 +11,11 @@ import {
 } from 'lightweight-charts';
 import { bollingerbands, ema } from 'technicalindicators';
 import { AlertTriangle, Clock, RefreshCw, RotateCcw } from 'lucide-react';
-import { DEFAULT_INDICATOR_PARAMS, getPairDefinition } from '../engine/constants';
-import { computeSessionVwapSeries } from '../engine/indicators';
-import { useSignalDeskStore } from '../store/useSignalDeskStore';
+import { getPairById } from '../engine/constants';
+import { useAnalyzerStore } from '../store/useAnalyzerStore';
 import { Candle, ChartOverlays, Timeframe } from '../types/trading';
 
-const TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m'];
+const TIMEFRAMES: Timeframe[] = ['5s', '30s', '1m', '5m', '15m'];
 
 function alignIndicatorLine(
   candles: Candle[],
@@ -35,27 +34,24 @@ function alignIndicatorLine(
 }
 
 export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToClose }) => {
-  const selectedPairId = useSignalDeskStore((s) => s.selectedPairId);
-  const customPairs = useSignalDeskStore((s) => s.customPairs);
-  const chartTimeframe = useSignalDeskStore((s) => s.chartTimeframe);
-  const setChartTimeframe = useSignalDeskStore((s) => s.setChartTimeframe);
-  const overlays = useSignalDeskStore((s) => s.overlays);
-  const toggleOverlay = useSignalDeskStore((s) => s.toggleOverlay);
-  const candlesByPair = useSignalDeskStore((s) => s.candlesByPair);
-  const signalsByPair = useSignalDeskStore((s) => s.signalsByPair);
-  const lockedSignalByPair = useSignalDeskStore((s) => s.lockedSignalByPair);
-  const loadingPair = useSignalDeskStore((s) => s.loadingPair);
-  const feedErrorByPair = useSignalDeskStore((s) => s.feedErrorByPair);
-  const marketMode = useSignalDeskStore((s) => s.marketMode);
-  const broker = useSignalDeskStore((s) => s.broker);
-  const loadPairData = useSignalDeskStore((s) => s.loadPairData);
+  const selectedPairId = useAnalyzerStore((s) => s.selectedPairId);
+  const timeframe = useAnalyzerStore((s) => s.timeframe);
+  const setTimeframe = useAnalyzerStore((s) => s.setTimeframe);
+  const overlays = useAnalyzerStore((s) => s.overlays);
+  const toggleOverlay = useAnalyzerStore((s) => s.toggleOverlay);
+  const candlesByPair = useAnalyzerStore((s) => s.candlesByPair);
+  const signalsByPair = useAnalyzerStore((s) => s.signalsByPair);
+  const loadingPair = useAnalyzerStore((s) => s.loadingPair);
+  const feedErrorByPair = useAnalyzerStore((s) => s.feedErrorByPair);
+  const settings = useAnalyzerStore((s) => s.settings);
+  const loadPairData = useAnalyzerStore((s) => s.loadPairData);
 
-  const pair = getPairDefinition(selectedPairId, customPairs);
-  const candles = candlesByPair[selectedPairId]?.[chartTimeframe] ?? [];
-  const signal = lockedSignalByPair[selectedPairId] ?? signalsByPair[selectedPairId];
+  const pair = getPairById(selectedPairId);
+  const candles = candlesByPair[selectedPairId]?.[timeframe] ?? candlesByPair[selectedPairId]?.['1m'] ?? [];
+  const signal = signalsByPair[selectedPairId];
   const loading = Boolean(loadingPair[selectedPairId]) && candles.length === 0;
   const feedError = feedErrorByPair[selectedPairId];
-  const params = DEFAULT_INDICATOR_PARAMS;
+  const params = settings.indicatorParams;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -79,9 +75,10 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
     return Array.from(dedup.values()).sort((a, b) => Number(a.time) - Number(b.time));
   }, [candles]);
 
-  const candleKey = `${selectedPairId}:${chartTimeframe}:${candles.length > 0 ? candles[0].time : 0}:${
+  const chartBg = settings.theme === 'obsidian' ? '#050811' : '#0B1221';
+  const candleKey = `${selectedPairId}:${timeframe}:${candles.length > 0 ? candles[0].time : 0}:${
     candles.length
-  }:${JSON.stringify(overlays)}`;
+  }:${JSON.stringify(overlays)}:${chartBg}`;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -89,7 +86,7 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
 
     const chart = createChart(el, {
       layout: {
-        background: { type: ColorType.Solid, color: '#0B1221' },
+        background: { type: ColorType.Solid, color: chartBg },
         textColor: '#94A3B8',
         fontFamily: '"JetBrains Mono", monospace',
         fontSize: 11,
@@ -106,7 +103,7 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
       timeScale: {
         borderColor: 'rgba(148, 163, 184, 0.16)',
         timeVisible: true,
-        secondsVisible: false,
+        secondsVisible: timeframe === '5s' || timeframe === '30s',
       },
       width: el.clientWidth,
       height: el.clientHeight || 470,
@@ -153,11 +150,6 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
         const lower = chart.addSeries(LineSeries, { color: 'rgba(56, 189, 248, 0.42)', lineWidth: 1, priceLineVisible: false });
         upper.setData(alignIndicatorLine(candles, bbVals.map((b) => b.upper)));
         lower.setData(alignIndicatorLine(candles, bbVals.map((b) => b.lower)));
-      }
-      if (overlays.vwap && candles.length >= 10) {
-        const vwapVals = computeSessionVwapSeries(candles);
-        const s = chart.addSeries(LineSeries, { color: '#EC4899', lineWidth: 1, lineStyle: 2, priceLineVisible: false });
-        s.setData(alignIndicatorLine(candles, vwapVals));
       }
 
       const total = chartCandles.length;
@@ -209,15 +201,19 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
 
   const lastCandle = candles[candles.length - 1];
   useEffect(() => {
-    if (!candleSeriesRef.current || !lastCandle || chartTimeframe !== '1m') return;
-    candleSeriesRef.current.update({
-      time: lastCandle.time as UTCTimestamp,
-      open: lastCandle.open,
-      high: lastCandle.high,
-      low: lastCandle.low,
-      close: lastCandle.close,
-    });
-  }, [lastCandle, chartTimeframe]);
+    if (!candleSeriesRef.current || !lastCandle) return;
+    try {
+      candleSeriesRef.current.update({
+        time: lastCandle.time as UTCTimestamp,
+        open: lastCandle.open,
+        high: lastCandle.high,
+        low: lastCandle.low,
+        close: lastCandle.close,
+      });
+    } catch {
+      // ignore out-of-order live tick update
+    }
+  }, [lastCandle]);
 
   useEffect(() => {
     const series = candleSeriesRef.current;
@@ -229,7 +225,7 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
     srPriceLinesRef.current = [];
 
     if (overlays.sr && signal) {
-      for (const sup of signal.structure.supportLevels) {
+      for (const sup of signal.supportLevels) {
         srPriceLinesRef.current.push(
           series.createPriceLine({
             price: sup,
@@ -241,7 +237,7 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
           })
         );
       }
-      for (const res of signal.structure.resistanceLevels) {
+      for (const res of signal.resistanceLevels) {
         srPriceLinesRef.current.push(
           series.createPriceLine({
             price: res,
@@ -280,31 +276,23 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
     { key: 'ema50', label: 'EMA 50', dotColor: 'bg-purple-400' },
     { key: 'ema200', label: 'EMA 200', dotColor: 'bg-slate-200' },
     { key: 'bb', label: 'BB(20,2)', dotColor: 'bg-cyan-400' },
-    { key: 'vwap', label: 'VWAP', dotColor: 'bg-pink-400' },
     { key: 'sr', label: 'S/R', dotColor: 'bg-emerald-400' },
   ];
 
-  const inLockWindow = secondsToClose <= 15 && secondsToClose >= 1;
-
   return (
-    <section className="flex-1 min-w-0 bg-[#0B1221] border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+    <section className="flex-1 min-w-0 bg-[#0B1221] border border-slate-800/90 rounded-2xl overflow-hidden flex flex-col">
       <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="font-display font-bold text-base text-[#F8FAFC] whitespace-nowrap">
             {pair.symbol}
-            {marketMode === 'OTC' ? ' (OTC Proxy)' : ''}
+            {settings.marketMode === 'OTC' ? ' (OTC)' : ''}
           </h1>
           <span className="text-xs font-mono-num text-slate-400 whitespace-nowrap">
-            {broker} · {candles.length} bars
+            {settings.broker} · {candles.length} bars
           </span>
-          <span
-            className={`flex items-center gap-1.5 text-xs font-mono-num whitespace-nowrap ${
-              inLockWindow ? 'text-emerald-400 font-semibold' : 'text-slate-300'
-            }`}
-          >
+          <span className="flex items-center gap-1.5 text-xs font-mono-num text-slate-300 whitespace-nowrap">
             <Clock className="w-3.5 h-3.5" />
-            1m Close: 00:{String(secondsToClose).padStart(2, '0')}
-            {inLockWindow ? ' (Lock Window)' : ''}
+            Bar Close: {secondsToClose}s
           </span>
         </div>
 
@@ -314,10 +302,10 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
               <button
                 key={tf}
                 type="button"
-                onClick={() => setChartTimeframe(tf)}
+                onClick={() => setTimeframe(tf)}
                 className={`px-2.5 py-1 rounded text-xs font-mono-num transition-colors cursor-pointer whitespace-nowrap ${
-                  chartTimeframe === tf
-                    ? 'bg-emerald-500 text-slate-950 font-bold'
+                  timeframe === tf
+                    ? 'bg-[#22C55E] text-slate-950 font-bold'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
@@ -367,15 +355,15 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
       )}
 
       {feedError && (
-        <div className="px-4 py-2.5 bg-rose-500/10 border-b border-rose-500/30 flex items-center justify-between gap-3 text-xs text-rose-200">
+        <div className="px-4 py-2.5 bg-red-500/10 border-b border-red-500/30 flex items-center justify-between gap-3 text-xs text-red-200">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span>{feedError}</span>
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+            <span>Network Error — {feedError}</span>
           </div>
           <button
             type="button"
-            onClick={() => void loadPairData(selectedPairId, false)}
-            className="px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 flex items-center gap-1.5 cursor-pointer shrink-0"
+            onClick={() => void loadPairData(selectedPairId)}
+            className="px-2.5 py-1 rounded bg-red-500/20 hover:bg-red-500/30 text-red-100 flex items-center gap-1.5 cursor-pointer shrink-0"
           >
             <RefreshCw className="w-3 h-3" /> Retry
           </button>
@@ -391,13 +379,13 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
         )}
         {!loading && candles.length === 0 && feedError && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center bg-[#0B1221]">
-            <AlertTriangle className="w-8 h-8 text-rose-400 mb-2" />
-            <p className="text-sm font-medium text-slate-200">Live Exchange Feed Unavailable</p>
+            <AlertTriangle className="w-8 h-8 text-red-400 mb-2" />
+            <p className="text-sm font-medium text-slate-200">Network Error — Live Market Feed Unavailable</p>
             <p className="text-xs text-slate-400 mt-1 max-w-md">{feedError}</p>
             <button
               type="button"
-              onClick={() => void loadPairData(selectedPairId, true)}
-              className="mt-4 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs cursor-pointer"
+              onClick={() => void loadPairData(selectedPairId)}
+              className="mt-4 px-4 py-2 rounded-lg bg-[#22C55E] text-slate-950 font-semibold text-xs cursor-pointer"
             >
               Retry Connection
             </button>

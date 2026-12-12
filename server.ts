@@ -560,7 +560,7 @@ async function bootstrap() {
 
   const port = Number(process.env.PORT || 3000);
   server.listen(port, '0.0.0.0', () => {
-    console.log(`Market Signal Analyzer running on http://0.0.0.0:${port}`);
+    console.log(`Ahsan FX running on http://0.0.0.0:${port}`);
   });
 
   const shutdown = () => {

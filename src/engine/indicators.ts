@@ -14,7 +14,7 @@ import {
   shootingstar,
   stochastic,
 } from 'technicalindicators';
-import { Candle, IndicatorParams, IndicatorSnapshot, MarketRegime, MarketStructure } from '../types/trading';
+import { Candle, IndicatorParams, IndicatorSnapshot, MarketStructure } from '../types/trading';
 import { DEFAULT_INDICATOR_PARAMS } from './constants';
 
 export interface PatternDetectionResult {
@@ -182,12 +182,6 @@ export function snapshotAtIndex(
   const stochVal = getAt(series.stochSeries);
   const adxVal = getAt(series.adxSeries);
   const atrVal = getAt(series.atrSeries);
-  const vwapVal = getAt(series.vwapSeries);
-
-  const volVal = series.candles[index]?.volume ?? 1;
-  const recentSlice = series.candles.slice(Math.max(0, index - 19), index + 1).map((c) => c.volume);
-  const avgVol = recentSlice.length > 0 ? recentSlice.reduce((a, b) => a + b, 0) / recentSlice.length : 1;
-  const volumeRatio = avgVol > 0 ? Number((volVal / avgVol).toFixed(2)) : 1;
 
   return {
     ema9: getAt(series.ema9Series),
@@ -195,11 +189,9 @@ export function snapshotAtIndex(
     ema50: getAt(series.ema50Series),
     ema200: getAt(series.ema200Series),
     rsi: getAt(series.rsiSeries),
-    rsi14: getAt(series.rsiSeries),
     macdLine: macdVal?.MACD ?? null,
     macdSignal: macdVal?.signal ?? null,
     macdHistogram: macdVal?.histogram ?? null,
-    macd: macdVal?.MACD ?? null,
     bbUpper: bbVal?.upper ?? null,
     bbMiddle: bbVal?.middle ?? null,
     bbLower: bbVal?.lower ?? null,
@@ -207,17 +199,10 @@ export function snapshotAtIndex(
     stochK: stochVal?.k ?? null,
     stochD: stochVal?.d ?? null,
     atr: atrVal,
-    atr14: atrVal,
     atrBaseline: atrVal,
-    atrZScore: 0,
     adx: adxVal?.adx ?? null,
-    adx14: adxVal?.adx ?? null,
     pdi: adxVal?.pdi ?? null,
     mdi: adxVal?.mdi ?? null,
-    vwap: vwapVal,
-    volumeRatio,
-    isVolumeSpike: volumeRatio >= 2.0,
-    isLowVolume: volumeRatio <= 0.4,
   };
 }
 
@@ -227,12 +212,6 @@ export function extractLatestIndicators(
 ): IndicatorSnapshot {
   const s = computeIndicatorSeries(candles, params);
   const snap = snapshotAtIndex(s, candles.length - 1);
-  const vwapSeries = computeSessionVwapSeries(candles);
-  const vwap = vwapSeries.length > 0 ? vwapSeries[vwapSeries.length - 1] : null;
-  const volSeries = candles.map((c) => c.volume);
-  const avgVol = volSeries.length >= 20 ? volSeries.slice(-20).reduce((a, b) => a + b, 0) / 20 : 1;
-  const lastVol = volSeries.length > 0 ? volSeries[volSeries.length - 1] : 1;
-  const volumeRatio = avgVol > 0 ? lastVol / avgVol : 1;
 
   const atrBaseline =
     s.atrSeries.length >= 20
@@ -242,23 +221,7 @@ export function extractLatestIndicators(
   return {
     ...snap,
     atrBaseline,
-    vwap,
-    volumeRatio,
-    isVolumeSpike: volumeRatio >= 2.0,
-    isLowVolume: volumeRatio <= 0.4,
   };
-}
-
-export function classifyMarketRegime(snap: IndicatorSnapshot, _price: number): MarketRegime {
-  const atrVal = snap.atr14 ?? snap.atr ?? 0;
-  const baseline = snap.atrBaseline ?? atrVal;
-  if (baseline > 0) {
-    if (atrVal >= baseline * 2.0) return 'VOLATILE';
-    if (atrVal <= baseline * 0.5) return 'DEAD';
-  }
-  const adxVal = snap.adx14 ?? snap.adx ?? 15;
-  if (adxVal > 25) return 'TRENDING';
-  return 'RANGING';
 }
 
 export function detectCandlestickPatterns(rawCandles: Candle[]): PatternDetectionResult {

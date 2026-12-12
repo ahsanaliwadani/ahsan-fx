@@ -15,12 +15,8 @@ export function getNewsRiskStatus(
     };
   }
 
-  const currencies = new Set<string>([
-    pair.baseAsset.toUpperCase(),
-    pair.quoteAsset.toUpperCase(),
-  ]);
+  const currencies = new Set<string>(pair.currencies.map((c) => c.toUpperCase()));
   if (currencies.has('USDT')) currencies.add('USD');
-  if (currencies.has('PAXG')) currencies.add('USD');
 
   const nowSec = Math.floor(nowMs / 1000);
   const windowSec = 15 * 60;

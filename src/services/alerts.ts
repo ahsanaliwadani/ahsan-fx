@@ -56,7 +56,7 @@ export function sendBrowserSignalNotification(options: {
   if (Notification.permission !== 'granted') return;
 
   try {
-    new Notification(`${options.symbol} — ${options.direction} (Strength ${options.strength}/100)`, {
+    new Notification(`Ahsan FX · ${options.symbol} — ${options.direction} (Strength ${options.strength}/100)`, {
       body: `Entry ${options.entryPrice} | Expiry: ${options.expiry}`,
       tag: `signal-${options.symbol}`,
     });
