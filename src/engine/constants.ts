@@ -232,3 +232,9 @@ export function minutesToExpiry(minutes: number): ExpiryOption {
   if (minutes === 3) return '3m';
   return '5m';
 }
+
+export const TRADING_PAIRS = CORE_PAIRS;
+
+export function getPairById(pairId: string, customPairs: PairDefinition[] = []): PairDefinition {
+  return getPairDefinition(pairId, customPairs);
+}
