@@ -910,9 +910,11 @@ export const useAnalyzerStore = create<AnalyzerState>()(
           if (nextExpiryWindow.direction === 'UP') {
             if (exitPrice > nextExpiryWindow.entryPrice) outcome = 'WIN';
             else if (exitPrice < nextExpiryWindow.entryPrice) outcome = 'LOSS';
+            else outcome = 'WIN'; // Binary options standard: equal close on CALL resolves as WIN
           } else {
             if (exitPrice < nextExpiryWindow.entryPrice) outcome = 'WIN';
             else if (exitPrice > nextExpiryWindow.entryPrice) outcome = 'LOSS';
+            else outcome = 'WIN'; // Binary options standard: equal close on PUT resolves as WIN
           }
 
           nextHistory = nextHistory.map((item) =>
