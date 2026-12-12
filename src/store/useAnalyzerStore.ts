@@ -250,11 +250,14 @@ export const useAnalyzerStore = create<AnalyzerState>()(
           aiExplanation: { key: '', text: null, loading: false, error: null },
         });
 
+        const targetPair = getPairById(targetPairId);
         const hasFreshCandles =
           Boolean(get().candlesByPair[targetPairId]?.['1m']?.length) &&
           Date.now() - (lastLoadedAtByPair[targetPairId] ?? 0) < 30_000;
         if (!hasFreshCandles) {
           void get().loadPairData(targetPairId);
+        } else if (targetPair.assetClass === 'FOREX') {
+          void get().pollSelectedLiveFeed();
         }
         get().recomputeAllSignals();
 
@@ -304,11 +307,11 @@ export const useAnalyzerStore = create<AnalyzerState>()(
             const chosenExpiry = settings.expiry;
             const evalTf = expiryToAnalysisTimeframe(chosenExpiry, timeframe);
             const recentMtf = {
-              '5s': mtf?.['5s']?.slice(-280),
-              '30s': mtf?.['30s']?.slice(-280),
-              '1m': mtf?.['1m'] ?? [],
-              '5m': mtf?.['5m'] ?? [],
-              '15m': mtf?.['15m'] ?? [],
+              '5s': mtf?.['5s']?.slice(-720),
+              '30s': mtf?.['30s']?.slice(-360),
+              '1m': mtf?.['1m']?.slice(-280) ?? [],
+              '5m': mtf?.['5m']?.slice(-280) ?? [],
+              '15m': mtf?.['15m']?.slice(-280) ?? [],
             };
 
             const nowMs = Date.now();

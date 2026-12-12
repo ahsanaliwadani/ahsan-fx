@@ -12,23 +12,14 @@ import {
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
 import { ActiveTab } from '../types/trading';
 
-const AhsanFxLogoSvg: React.FC = () => (
-  <svg width="26" height="26" viewBox="0 0 32 32" fill="none" aria-hidden="true" className="shrink-0">
-    <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="#0B1526" stroke="#1E293B" strokeWidth="1.5" />
-    <path d="M9 22V14" stroke="#EF4444" strokeWidth="2" strokeLinecap="round" />
-    <rect x="7.2" y="15.5" width="3.6" height="5" rx="1" fill="#EF4444" />
-    <path d="M16 21V9" stroke="#22C55E" strokeWidth="2" strokeLinecap="round" />
-    <rect x="14.2" y="11" width="3.6" height="8" rx="1" fill="#22C55E" />
-    <path d="M23 18V7" stroke="#38BDF8" strokeWidth="2" strokeLinecap="round" />
-    <rect x="21.2" y="9" width="3.6" height="7" rx="1" fill="#38BDF8" />
-    <path
-      d="M6.5 24.5L13.5 17.5L18.5 19.5L25.5 9.5"
-      stroke="#22C55E"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
+const AhsanFxLogo: React.FC = () => (
+  <img
+    src="/ahsan-fx-logo.png"
+    alt="Ahsan FX Logo"
+    width={30}
+    height={30}
+    className="w-[30px] h-[30px] rounded-full object-cover ring-1 ring-amber-400/55 shadow-[0_0_12px_rgba(245,158,11,0.28)] shrink-0"
+  />
 );
 
 export const TopNav: React.FC = () => {
@@ -54,13 +45,13 @@ export const TopNav: React.FC = () => {
   return (
     <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#060B16]/95 backdrop-blur-md">
       <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
-        {/* Zone 1: Custom SVG Brand Emblem + Single-line Wordmark */}
+        {/* Zone 1: Official Ahsan FX Brand Emblem + Single-line Wordmark */}
         <button
           type="button"
           onClick={() => setActiveTab('bot')}
           className="flex items-center gap-2.5 min-h-[44px] font-display font-bold text-base tracking-tight text-[#F8FAFC] whitespace-nowrap shrink-0 cursor-pointer hover:text-[#22C55E] transition-colors"
         >
-          <AhsanFxLogoSvg />
+          <AhsanFxLogo />
           <span>Ahsan FX</span>
         </button>
 

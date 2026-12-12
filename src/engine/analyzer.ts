@@ -296,7 +296,6 @@ export function analyzeMarketSignal(options: {
 
   const series = computeIndicatorSeries(candles, params);
   const indicators = extractLatestIndicators(candles, params);
-  const { patterns, bullishScore, bearishScore } = detectCandlestickPatterns(candles);
   const { structure, supportLevels, resistanceLevels } = detectStructureAndLevels(candles);
 
   const last = candles[candles.length - 1];
@@ -308,11 +307,16 @@ export function analyzeMarketSignal(options: {
   const ema50 = indicators.ema50 ?? price;
   const ema200 = indicators.ema200 ?? ema50;
   const vwap = indicators.vwap ?? price;
+  const ema9Prev1 =
+    series.ema9Series.length >= 2 ? series.ema9Series[series.ema9Series.length - 2] : ema9;
+  const ema9Prev2 =
+    series.ema9Series.length >= 3 ? series.ema9Series[series.ema9Series.length - 3] : ema9Prev1;
   const ema9Prev3 =
     series.ema9Series.length >= 4 ? series.ema9Series[series.ema9Series.length - 4] : ema9;
   const ema21Prev3 =
     series.ema21Series.length >= 4 ? series.ema21Series[series.ema21Series.length - 4] : ema21;
   const ema9Slope = ema9 - ema9Prev3;
+  const ema9Accel = (ema9 - ema9Prev1) - (ema9Prev1 - ema9Prev2);
   const ema21Slope = ema21 - ema21Prev3;
 
   const rsiVal = indicators.rsi ?? 50;
@@ -321,10 +325,15 @@ export function analyzeMarketSignal(options: {
   const macdHist = indicators.macdHistogram ?? 0;
   const prevMacdHist =
     series.macdSeries.length >= 2 ? series.macdSeries[series.macdSeries.length - 2].histogram ?? macdHist : macdHist;
+  const prev2MacdHist =
+    series.macdSeries.length >= 3 ? series.macdSeries[series.macdSeries.length - 3].histogram ?? prevMacdHist : prevMacdHist;
+  const macdHistRising2 = macdHist > prevMacdHist && prevMacdHist >= prev2MacdHist;
+  const macdHistFalling2 = macdHist < prevMacdHist && prevMacdHist <= prev2MacdHist;
   const bbUpper = indicators.bbUpper ?? price * 1.002;
   const bbMiddle = indicators.bbMiddle ?? price;
   const bbLower = indicators.bbLower ?? price * 0.998;
   const bbPercentB = indicators.bbPercentB ?? 0.5;
+  const bbZScore = (bbPercentB - 0.5) * 2 * params.bbStdDev;
   const stochK = indicators.stochK ?? 50;
   const stochD = indicators.stochD ?? 50;
   const atrVal = indicators.atr ?? price * pair.volatility;
@@ -337,10 +346,28 @@ export function analyzeMarketSignal(options: {
   const mdi = indicators.mdi ?? 20;
   const diSpread = Math.abs(pdi - mdi);
 
+  // If the actively forming bar just opened (< 0.22 ATR), read candlestick patterns from closed bars
+  // so a 2-second forming candle does not distort Engulfing/Pin Bar/Doji readings.
+  const formingUnderdeveloped = Math.max(1e-9, last.high - last.low) < atrVal * 0.22;
+  const patternSlice = formingUnderdeveloped && candles.length >= 12 ? candles.slice(0, -1) : candles;
+  const { patterns, bullishScore, bearishScore } = detectCandlestickPatterns(patternSlice);
+
   const breakout = detectBreakoutQuality(candles, series.rsiSeries, atrVal, bbPercentB, series.bbSeries);
   const linSlopeAtr = atrVal > 0 ? computeLinearRegressionSlope(candles, 14) / atrVal : 0;
   const barFlowDelta = computeOrderflowImbalance(candles, 3);
   const ema21StretchAtr = atrVal > 0 ? (price - ema21) / atrVal : 0;
+
+  // Consecutive same-direction candle streak counter (detects 5+ bar exhaustion streaks)
+  let consecBullBars = 0;
+  let consecBearBars = 0;
+  for (let k = candles.length - 1; k >= Math.max(0, candles.length - 8); k--) {
+    const c = candles[k];
+    if (c.close > c.open && consecBearBars === 0) consecBullBars++;
+    else if (c.close < c.open && consecBullBars === 0) consecBearBars++;
+    else break;
+  }
+  const streakExhaustedUp = consecBullBars >= 5 && rsiVal >= 68 && !breakout.confirmedBreakoutUp;
+  const streakExhaustedDown = consecBearBars >= 5 && rsiVal <= 32 && !breakout.confirmedBreakoutDown;
 
   // ATR health check: filter ultra-dead market (<0.42x avg ATR) or abnormal shock spike (>2.5x avg ATR)
   let atrStatus: 'NORMAL' | 'LOW' | 'SPIKE' = 'NORMAL';
@@ -625,10 +652,19 @@ export function analyzeMarketSignal(options: {
     }
 
     const tickBiasWeight = timeframe === '5s' ? 15 : timeframe === '30s' ? 10 : 4;
+    const monotoneUp3 =
+      freshTicks.length >= 4 &&
+      freshTicks[freshTicks.length - 1].price > freshTicks[freshTicks.length - 2].price &&
+      freshTicks[freshTicks.length - 2].price > freshTicks[freshTicks.length - 3].price;
+    const monotoneDown3 =
+      freshTicks.length >= 4 &&
+      freshTicks[freshTicks.length - 1].price < freshTicks[freshTicks.length - 2].price &&
+      freshTicks[freshTicks.length - 2].price < freshTicks[freshTicks.length - 3].price;
+
     if (tickDelta > 0 && microDelta >= 0 && upSteps >= downSteps && tickEfficiency >= 0.30) {
-      tickUpScore += tickBiasWeight;
+      tickUpScore += tickBiasWeight + (monotoneUp3 && tickEfficiency >= 0.55 ? 6 : 0);
     } else if (tickDelta < 0 && microDelta <= 0 && downSteps >= upSteps && tickEfficiency >= 0.30) {
-      tickDownScore += tickBiasWeight;
+      tickDownScore += tickBiasWeight + (monotoneDown3 && tickEfficiency >= 0.55 ? 6 : 0);
     } else if (tickDelta > 0 && microDelta < 0 && microDownSteps > microUpSteps) {
       tickFalseBreakUp = true;
     } else if (tickDelta < 0 && microDelta > 0 && microUpSteps > microDownSteps) {
@@ -659,9 +695,11 @@ export function analyzeMarketSignal(options: {
     bullishScore === 0 &&
     bearishScore === 0;
 
-  // False-breakout & overextension vetos (ATR rubber-band chase filter + BB/S&R limits)
-  const isOverextendedUp = ema21StretchAtr > 2.35 && !breakout.confirmedBreakoutUp;
-  const isOverextendedDown = ema21StretchAtr < -2.35 && !breakout.confirmedBreakoutDown;
+  // False-breakout & overextension vetos (ATR stretch + 2.15-sigma Z-score + 5-bar streak exhaustion)
+  const isOverextendedUp =
+    (ema21StretchAtr > 2.35 || bbZScore > 2.15 || streakExhaustedUp) && !breakout.confirmedBreakoutUp;
+  const isOverextendedDown =
+    (ema21StretchAtr < -2.35 || bbZScore < -2.15 || streakExhaustedDown) && !breakout.confirmedBreakoutDown;
   const blockedByExhaustionUp =
     dominantVote === 'UP' &&
     (isOverextendedUp || (bbPercentB >= 0.96 && upperExhaustion) || (!roomToRes && rsiVal >= 74 && bearishRejection));
@@ -696,6 +734,9 @@ export function analyzeMarketSignal(options: {
   if (ema9Slope > atrVal * 0.02) upConviction += 7;
   else if (ema9Slope < -atrVal * 0.02) downConviction += 7;
 
+  if (ema9Accel > 0 && ema9Slope > 0) upConviction += 4;
+  else if (ema9Accel < 0 && ema9Slope < 0) downConviction += 4;
+
   if (ema21Slope > 0) upConviction += 5;
   else if (ema21Slope < 0) downConviction += 5;
 
@@ -708,8 +749,14 @@ export function analyzeMarketSignal(options: {
   if (price > vwap) upConviction += 4;
   else if (price < vwap) downConviction += 4;
 
-  if (macdHist > prevMacdHist && macdHist > 0) upConviction += 5;
-  else if (macdHist < prevMacdHist && macdHist < 0) downConviction += 5;
+  if (macdHistRising2 && macdHist > 0) upConviction += 6;
+  else if (macdHist > prevMacdHist && macdHist > 0) upConviction += 4;
+  if (macdHistFalling2 && macdHist < 0) downConviction += 6;
+  else if (macdHist < prevMacdHist && macdHist < 0) downConviction += 4;
+
+  // Z-score sweet-spot continuation reward (+0.35..+1.65 sigma with trend)
+  if (bbZScore >= 0.35 && bbZScore <= 1.65 && ema9 > ema21 && !upperExhaustion) upConviction += 5;
+  else if (bbZScore <= -0.35 && bbZScore >= -1.65 && ema9 < ema21 && !lowerExhaustion) downConviction += 5;
 
   if (roc3Atr > 0.35 && !upperExhaustion) upConviction += 6;
   else if (roc3Atr < -0.35 && !lowerExhaustion) downConviction += 6;
@@ -726,7 +773,7 @@ export function analyzeMarketSignal(options: {
   if (breakout.liquiditySweepDown) upConviction += 7;
   if (breakout.liquiditySweepUp) downConviction += 7;
 
-  // Heavy penalty on bull/bear traps, stretched ATR chases, and fading tick spikes
+  // Heavy penalty on bull/bear traps, stretched ATR/Z-score chases, and fading tick spikes
   if (breakout.falseBreakoutUp || breakout.liquiditySweepUp || tickFalseBreakUp) upConviction -= 18;
   if (breakout.falseBreakoutDown || breakout.liquiditySweepDown || tickFalseBreakDown) downConviction -= 18;
   if (isOverextendedUp || upperExhaustion || (!roomToRes && rsiVal >= 74)) upConviction -= 14;

@@ -323,4 +323,48 @@ describe('Ahsan FX Engine', () => {
     expect(sig.falseBreakoutFiltered).toBe(true);
     expect(['FALSE_TRAP', 'NONE', 'CONFIRMED']).toContain(sig.breakoutQuality);
   });
+
+  it('ignores noisy underdeveloped forming candle when reading patterns and avoids buying 5+ bar exhaustion tops', () => {
+    const base = buildTrendingCandles(180, 1.08, 0.0002, 60);
+    const higher = buildTrendingCandles(80, 1.06, 0.0003, 300);
+    const macro = buildTrendingCandles(60, 1.04, 0.0005, 900);
+
+    // Construct 6 straight bullish bars pushing RSI high, followed by tiny 2-sec underdeveloped candle
+    const series = [...base];
+    let p = series[series.length - 1].close;
+    const t0 = series[series.length - 1].time;
+    for (let i = 1; i <= 6; i++) {
+      const open = p;
+      const close = open * 1.0018;
+      series.push({
+        time: t0 + i * 60,
+        open,
+        high: close * 1.0002,
+        low: open * 0.9999,
+        close,
+        volume: 220,
+      });
+      p = close;
+    }
+    // Tiny underdeveloped forming bar (<0.22 ATR)
+    series.push({
+      time: t0 + 7 * 60,
+      open: p,
+      high: p * 1.00001,
+      low: p * 0.99999,
+      close: p * 1.000005,
+      volume: 10,
+    });
+
+    const sig = analyzeMarketSignal({
+      pair: eurusd,
+      timeframe: '1m',
+      mtfCandles: { '1m': series, '5m': higher, '15m': macro },
+      riskLevel: 'MODERATE',
+      customEvents: [],
+    });
+
+    expect(sig.patterns).not.toContain('Doji');
+    expect(sig.direction).toBe('NO TRADE');
+  });
 });
