@@ -1,14 +1,15 @@
-import React from 'react';
-import { AlertTriangle, Play, Square } from 'lucide-react';
+import React, { useMemo } from 'react';
+import { AlertTriangle, Clock, Layers, Play, Radio, Square, Zap } from 'lucide-react';
 import { BROKER_CHOICES, EXPIRY_OPTIONS, TRADING_PAIRS, getPairById } from '../engine/constants';
-import { t } from '../services/i18n';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
 import { BrokerChoice, ExpiryOption, MarketMode, RiskPreset } from '../types/trading';
+import { BrokerIcon, PairIcon, RiskIcon } from './AssetIcons';
+import { CustomSelect, CustomSelectOption } from './CustomSelect';
 
-const RISK_OPTIONS: Array<{ value: RiskPreset; label: string }> = [
-  { value: 'CONSERVATIVE', label: 'Conservative (80+)' },
-  { value: 'MODERATE', label: 'Moderate (70+)' },
-  { value: 'AGGRESSIVE', label: 'Aggressive (60+)' },
+const RISK_OPTIONS: Array<{ value: RiskPreset; label: string; sublabel: string }> = [
+  { value: 'CONSERVATIVE', label: 'Conservative', sublabel: '80+ Strict Filter' },
+  { value: 'MODERATE', label: 'Moderate', sublabel: '70+ Balanced' },
+  { value: 'AGGRESSIVE', label: 'Aggressive', sublabel: '60+ Fast Entries' },
 ];
 
 export const SetupControlBar: React.FC<{ showCompactStart?: boolean }> = ({
@@ -20,127 +21,163 @@ export const SetupControlBar: React.FC<{ showCompactStart?: boolean }> = ({
   const updateSettings = useAnalyzerStore((s) => s.updateSettings);
   const engineRunning = useAnalyzerStore((s) => s.engineRunning);
   const toggleEngineRunning = useAnalyzerStore((s) => s.toggleEngineRunning);
+  const livePriceByPair = useAnalyzerStore((s) => s.livePriceByPair);
 
   const activePair = getPairById(selectedPairId);
-  const cryptoPairs = TRADING_PAIRS.filter((p) => p.assetClass === 'CRYPTO');
-  const forexPairs = TRADING_PAIRS.filter((p) => p.assetClass === 'FOREX');
-  const lang = settings.language;
+
+  const brokerOptions = useMemo<CustomSelectOption<BrokerChoice>[]>(
+    () =>
+      BROKER_CHOICES.map((b) => ({
+        value: b,
+        label: b,
+        icon: <BrokerIcon broker={b} size={22} />,
+      })),
+    []
+  );
+
+  const pairOptions = useMemo<CustomSelectOption<string>[]>(
+    () =>
+      TRADING_PAIRS.map((p) => {
+        const live = livePriceByPair[p.id];
+        return {
+          value: p.id,
+          label: p.symbol,
+          sublabel: p.assetClass === 'CRYPTO' ? 'Binance / OKX Live' : 'Forex Live',
+          group: p.assetClass === 'CRYPTO' ? 'Live Crypto' : 'Live Forex',
+          icon: <PairIcon pairId={p.id} size={24} />,
+          badge: typeof live === 'number' ? live.toFixed(p.digits) : undefined,
+          keywords: `${p.id} ${p.symbol} ${p.currencies.join(' ')} ${p.assetClass}`,
+        };
+      }),
+    [livePriceByPair]
+  );
+
+  const riskOptions = useMemo<CustomSelectOption<RiskPreset>[]>(
+    () =>
+      RISK_OPTIONS.map((r) => ({
+        value: r.value,
+        label: r.label,
+        sublabel: r.sublabel,
+        icon: <RiskIcon risk={r.value} />,
+      })),
+    []
+  );
 
   return (
     <section className="space-y-2.5">
       <div className="bg-[#0B1221] border border-slate-800/90 rounded-2xl p-3 sm:p-4">
         <div
-          className={`grid grid-cols-1 sm:grid-cols-2 ${
-            showCompactStart ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
-          } gap-3 items-end`}
+          className={`grid grid-cols-1 sm:grid-cols-2 gap-3 items-end ${
+            showCompactStart
+              ? 'lg:grid-cols-[1fr_1.15fr_1.35fr_1.6fr_1.15fr_1fr]'
+              : 'lg:grid-cols-[1.05fr_1.2fr_1.45fr_1.65fr_1.2fr]'
+          }`}
         >
           {/* 1. Market Mode */}
           <div>
-            <label className="block text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1.5">
-              1. Market
+            <label className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1.5">
+              <span>Market</span>
             </label>
-            <div className="grid grid-cols-2 gap-1 bg-[#060B16] p-1 rounded-lg border border-slate-800">
-              {(['LIVE', 'OTC'] as MarketMode[]).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => updateSettings({ marketMode: mode })}
-                  className={`py-1.5 rounded text-xs font-medium transition-colors cursor-pointer ${
-                    settings.marketMode === mode
-                      ? 'bg-slate-800 text-[#F8FAFC]'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {mode === 'LIVE' ? 'Live' : 'OTC'}
-                </button>
-              ))}
+            <div className="grid grid-cols-2 gap-1 bg-[#060B16] p-1 rounded-xl border border-slate-800">
+              {(['LIVE', 'OTC'] as MarketMode[]).map((mode) => {
+                const active = settings.marketMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => updateSettings({ marketMode: mode })}
+                    className={`min-h-[36px] sm:min-h-[32px] px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-slate-800 text-[#F8FAFC] shadow-xs'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {mode === 'LIVE' ? (
+                      <Radio className={`w-3.5 h-3.5 ${active ? 'text-[#22C55E]' : 'text-slate-500'}`} />
+                    ) : (
+                      <Layers className={`w-3.5 h-3.5 ${active ? 'text-amber-400' : 'text-slate-500'}`} />
+                    )}
+                    <span>{mode === 'LIVE' ? 'Live' : 'OTC'}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* 2. Broker */}
+          {/* 2. Broker (Custom Dropdown with Icons) */}
           <div>
             <label className="block text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1.5">
-              2. Broker
+              Broker
             </label>
-            <select
+            <CustomSelect
               value={settings.broker}
-              onChange={(e) => updateSettings({ broker: e.target.value as BrokerChoice })}
-              className="w-full h-[38px] bg-[#060B16] border border-slate-800 rounded-lg px-3 text-xs font-medium text-[#F8FAFC] focus:outline-none focus:border-emerald-500/60"
-            >
-              {BROKER_CHOICES.map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </select>
+              options={brokerOptions}
+              onChange={(broker) => updateSettings({ broker })}
+              title="Select Broker"
+              menuWidthClass="min-w-[220px]"
+              ariaLabel="Select broker"
+            />
           </div>
 
-          {/* 3. Asset / Pair */}
+          {/* 3. Pair (Custom Searchable Dropdown with Crypto/Forex Icons & Live Prices) */}
           <div>
             <label className="block text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1.5">
-              3. Pair ({activePair.assetClass})
+              Pair ({activePair.assetClass})
             </label>
-            <select
+            <CustomSelect
               value={selectedPairId}
-              onChange={(e) => setSelectedPair(e.target.value)}
-              className="w-full h-[38px] bg-[#060B16] border border-slate-800 rounded-lg px-3 text-xs font-mono-num font-semibold text-[#F8FAFC] focus:outline-none focus:border-emerald-500/60"
-            >
-              <optgroup label="Live Crypto (Binance / OKX)">
-                {cryptoPairs.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.symbol}
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="Live Forex">
-                {forexPairs.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.symbol}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
+              options={pairOptions}
+              onChange={setSelectedPair}
+              title="Select Trading Pair"
+              searchable
+              searchPlaceholder="Search BTC, EUR/USD, JPY..."
+              menuWidthClass="min-w-[290px]"
+              ariaLabel="Select trading pair"
+            />
           </div>
 
           {/* 4. Expiry */}
           <div>
-            <label className="block text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1.5">
-              4. Expiry
+            <label className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1.5">
+              <Clock className="w-3 h-3 text-slate-400" />
+              <span>Expiry</span>
             </label>
-            <div className="grid grid-cols-6 gap-1 bg-[#060B16] p-1 rounded-lg border border-slate-800">
-              {EXPIRY_OPTIONS.map((exp: ExpiryOption) => (
-                <button
-                  key={exp}
-                  type="button"
-                  onClick={() => updateSettings({ expiry: exp })}
-                  className={`py-1.5 rounded text-[11px] font-mono-num transition-colors cursor-pointer ${
-                    settings.expiry === exp
-                      ? 'bg-[#22C55E] text-slate-950 font-bold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {exp}
-                </button>
-              ))}
+            <div className="grid grid-cols-6 gap-1 bg-[#060B16] p-1 rounded-xl border border-slate-800">
+              {EXPIRY_OPTIONS.map((exp: ExpiryOption) => {
+                const active = settings.expiry === exp;
+                const isTurbo = exp === '5s' || exp === '30s';
+                return (
+                  <button
+                    key={exp}
+                    type="button"
+                    onClick={() => updateSettings({ expiry: exp })}
+                    className={`min-h-[36px] sm:min-h-[32px] rounded-lg text-[11px] font-mono-num flex items-center justify-center gap-0.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-[#22C55E] text-slate-950 font-bold'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {isTurbo && <Zap className={`w-2.5 h-2.5 ${active ? 'text-slate-950' : 'text-amber-400'}`} />}
+                    <span>{exp}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* 5. Risk Preset */}
+          {/* 5. Risk Filter (Custom Dropdown with Icons) */}
           <div>
             <label className="block text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1.5">
-              5. Risk Filter
+              Risk Filter
             </label>
-            <select
+            <CustomSelect
               value={settings.riskLevel}
-              onChange={(e) => updateSettings({ riskLevel: e.target.value as RiskPreset })}
-              className="w-full h-[38px] bg-[#060B16] border border-slate-800 rounded-lg px-3 text-xs font-medium text-[#F8FAFC] focus:outline-none focus:border-emerald-500/60"
-            >
-              {RISK_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              options={riskOptions}
+              onChange={(riskLevel) => updateSettings({ riskLevel })}
+              title="Select Risk Filter"
+              menuWidthClass="min-w-[240px]"
+              ariaLabel="Select risk filter"
+            />
           </div>
 
           {showCompactStart && (
@@ -148,7 +185,7 @@ export const SetupControlBar: React.FC<{ showCompactStart?: boolean }> = ({
               <button
                 type="button"
                 onClick={toggleEngineRunning}
-                className={`w-full h-[38px] rounded-lg font-display font-bold text-xs tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                className={`w-full min-h-[44px] sm:min-h-[40px] rounded-xl font-display font-bold text-xs tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
                   engineRunning
                     ? 'bg-red-500/15 border border-red-500/50 text-red-300 hover:bg-red-500/25'
                     : 'bg-[#22C55E] text-slate-950 hover:bg-emerald-400'
@@ -157,12 +194,12 @@ export const SetupControlBar: React.FC<{ showCompactStart?: boolean }> = ({
                 {engineRunning ? (
                   <>
                     <Square className="w-3.5 h-3.5 fill-current" />
-                    STOP BOT
+                    <span>STOP BOT</span>
                   </>
                 ) : (
                   <>
                     <Play className="w-3.5 h-3.5 fill-current" />
-                    START BOT
+                    <span>START BOT</span>
                   </>
                 )}
               </button>
@@ -174,7 +211,10 @@ export const SetupControlBar: React.FC<{ showCompactStart?: boolean }> = ({
       {settings.marketMode === 'OTC' && (
         <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-2.5 flex items-start gap-2.5 text-xs text-amber-200">
           <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-          <span>{t(lang, 'otcNotice')}</span>
+          <span>
+            OTC Mode Note: Broker OTC quotes differ from live interbank/exchange prices. Ahsan FX analyzes real live
+            market feeds for reference only.
+          </span>
         </div>
       )}
     </section>

@@ -6,7 +6,6 @@ import { TerminalChart } from './components/TerminalChart';
 import { SettingsView } from './components/SettingsView';
 import { timeframeSeconds } from './services/demoFeed';
 import { createBinanceCryptoStream } from './services/marketFeed';
-import { t } from './services/i18n';
 import { useAnalyzerStore } from './store/useAnalyzerStore';
 
 export function App() {
@@ -23,7 +22,6 @@ export function App() {
 
   const tfSec = timeframeSeconds(timeframe);
   const secondsToClose = tfSec - (Math.floor(nowMs / 1000) % tfSec);
-  const lang = settings.language;
 
   useEffect(() => {
     void initializeMarketData();
@@ -59,8 +57,12 @@ export function App() {
     }, 500);
 
     const pollTimer = setInterval(() => {
-      void pollSelectedLiveFeed();
-    }, 2000);
+      const st = useAnalyzerStore.getState();
+      const fastMode = Boolean(st.activeExpiryWindow) || st.settings.expiry === '5s' || st.settings.expiry === '30s';
+      if (fastMode || Math.floor(Date.now() / 1000) % 2 === 0) {
+        void pollSelectedLiveFeed();
+      }
+    }, 1000);
 
     return () => {
       clearInterval(clockTimer);
@@ -71,10 +73,10 @@ export function App() {
   const bgClass = settings.theme === 'obsidian' ? 'bg-[#020409]' : 'bg-[#060B16]';
 
   return (
-    <div className={`min-h-screen flex flex-col ${bgClass} text-[#F8FAFC] pb-16 md:pb-0`}>
+    <div className={`min-h-screen flex flex-col overflow-x-hidden ${bgClass} text-[#F8FAFC] pb-20 md:pb-0`}>
       <TopNav />
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-5">
         {activeTab === 'bot' && <BotWorkspace secondsToClose={secondsToClose} nowMs={nowMs} />}
 
         {activeTab === 'chart' && (
@@ -88,7 +90,8 @@ export function App() {
       </main>
 
       <footer className="border-t border-slate-800/80 bg-[#050912] py-3 px-4 text-center text-[11px] text-slate-400">
-        {t(lang, 'footerDisclaimer')}
+        Ahsan FX — Educational market analysis terminal. Binary options carry high financial risk; never trade funds
+        you cannot afford to lose.
       </footer>
 
       <MobileBottomNav />

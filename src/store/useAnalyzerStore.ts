@@ -572,7 +572,10 @@ export const useAnalyzerStore = create<AnalyzerState>()(
         await get().loadPairData(selected);
 
         const others = TRADING_PAIRS.filter((p) => p.id !== selected);
-        await Promise.allSettled(others.map((pair) => get().loadPairData(pair.id)));
+        for (let i = 0; i < others.length; i += 3) {
+          const batch = others.slice(i, i + 3);
+          await Promise.allSettled(batch.map((pair) => get().loadPairData(pair.id)));
+        }
         get().recomputeAllSignals();
       },
 
@@ -608,36 +611,56 @@ export const useAnalyzerStore = create<AnalyzerState>()(
           return;
         }
 
-        const c5s = deriveSubMinuteFrom1mCandles(r1m.candles, 5, pair, 1000);
-        const c30s = deriveSubMinuteFrom1mCandles(r1m.candles, 30, pair, 1000);
-        const latestPrice = r1m.candles[r1m.candles.length - 1].close;
+        const derived5s = deriveSubMinuteFrom1mCandles(r1m.candles, 5, pair, 1000);
+        const derived30s = deriveSubMinuteFrom1mCandles(r1m.candles, 30, pair, 1000);
+        const latest1mStart = r1m.candles[r1m.candles.length - 1].time;
+        const preserveCutoff = latest1mStart - 120;
 
-        set((state) => ({
-          candlesByPair: {
-            ...state.candlesByPair,
-            [pairId]: {
-              '5s': c5s,
-              '30s': c30s,
-              '1m': r1m.candles,
-              '5m': r5m.candles.length > 0 ? r5m.candles : r1m.candles,
-              '15m': r15m.candles.length > 0 ? r15m.candles : r5m.candles.length > 0 ? r5m.candles : r1m.candles,
+        const mergeLiveSubBars = (derived: Candle[], existing?: Candle[]) => {
+          if (!existing || existing.length === 0) return derived;
+          const liveTail = existing.filter((b) => b.time >= preserveCutoff);
+          if (liveTail.length === 0) return derived;
+          const map = new Map<number, Candle>();
+          for (const bar of derived) map.set(bar.time, bar);
+          for (const bar of liveTail) map.set(bar.time, bar);
+          return Array.from(map.values())
+            .sort((a, b) => a.time - b.time)
+            .slice(-1000);
+        };
+
+        set((state) => {
+          const existingMtf = state.candlesByPair[pairId];
+          const c5s = mergeLiveSubBars(derived5s, existingMtf?.['5s']);
+          const c30s = mergeLiveSubBars(derived30s, existingMtf?.['30s']);
+          const latestPrice = state.livePriceByPair[pairId] ?? r1m.candles[r1m.candles.length - 1].close;
+
+          return {
+            candlesByPair: {
+              ...state.candlesByPair,
+              [pairId]: {
+                '5s': c5s,
+                '30s': c30s,
+                '1m': r1m.candles,
+                '5m': r5m.candles.length > 0 ? r5m.candles : r1m.candles,
+                '15m': r15m.candles.length > 0 ? r15m.candles : r5m.candles.length > 0 ? r5m.candles : r1m.candles,
+              },
             },
-          },
-          livePriceByPair: {
-            ...state.livePriceByPair,
-            [pairId]: latestPrice,
-          },
-          feedSourceByPair: {
-            ...state.feedSourceByPair,
-            [pairId]:
-              r1m.source === 'BINANCE_REST' && state.binanceWsConnected ? 'BINANCE_WS' : r1m.source,
-          },
-          feedErrorByPair: {
-            ...state.feedErrorByPair,
-            [pairId]: null,
-          },
-          loadingPair: { ...state.loadingPair, [pairId]: false },
-        }));
+            livePriceByPair: {
+              ...state.livePriceByPair,
+              [pairId]: latestPrice,
+            },
+            feedSourceByPair: {
+              ...state.feedSourceByPair,
+              [pairId]:
+                r1m.source === 'BINANCE_REST' && state.binanceWsConnected ? 'BINANCE_WS' : r1m.source,
+            },
+            feedErrorByPair: {
+              ...state.feedErrorByPair,
+              [pairId]: null,
+            },
+            loadingPair: { ...state.loadingPair, [pairId]: false },
+          };
+        });
 
         get().recomputeAllSignals();
       },
@@ -689,7 +712,7 @@ export const useAnalyzerStore = create<AnalyzerState>()(
         const rounded = Number(price.toFixed(pair.digits));
         set((state) => {
           const prevTicks = state.liveTicksByPair[pairId] ?? [];
-          const nextTicks = [...prevTicks, { price: rounded, timeMs }].slice(-50);
+          const nextTicks = [...prevTicks, { price: rounded, timeMs }].slice(-80);
 
           const existingMtf = state.candlesByPair[pairId];
           if (!existingMtf) {
@@ -789,8 +812,8 @@ export const useAnalyzerStore = create<AnalyzerState>()(
           if (!mtf || !mtf['1m'] || mtf['1m'].length === 0) continue;
 
           const recentMtf = {
-            '5s': mtf['5s']?.slice(-280),
-            '30s': mtf['30s']?.slice(-280),
+            '5s': mtf['5s']?.slice(-720),
+            '30s': mtf['30s']?.slice(-360),
             '1m': mtf['1m']?.slice(-280),
             '5m': mtf['5m']?.slice(-280),
             '15m': mtf['15m']?.slice(-280),
@@ -1042,7 +1065,7 @@ export const useAnalyzerStore = create<AnalyzerState>()(
         timeframe: state.timeframe,
         watchedPairIds: state.watchedPairIds,
         overlays: state.overlays,
-        settings: { ...state.settings, demoMode: false, twelveDataApiKey: '' },
+        settings: { ...state.settings, language: 'en', demoMode: false, twelveDataApiKey: '' },
         signalHistory: state.signalHistory,
         journal: state.journal,
       }),

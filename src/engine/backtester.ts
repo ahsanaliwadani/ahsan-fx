@@ -65,8 +65,13 @@ export function runStrategyBacktest(options: {
     };
   }
 
-  const bars5m = timeframe === '1m' ? aggregateCandles(candles, 300) : candles;
-  const bars15m = timeframe === '1m' || timeframe === '5m' ? aggregateCandles(candles, 900) : candles;
+  const bars30s = timeframe === '5s' ? aggregateCandles(candles, 30) : candles;
+  const bars1m = timeframe === '5s' || timeframe === '30s' ? aggregateCandles(candles, 60) : candles;
+  const bars5m = timeframe === '5s' || timeframe === '30s' || timeframe === '1m' ? aggregateCandles(candles, 300) : candles;
+  const bars15m =
+    timeframe === '5s' || timeframe === '30s' || timeframe === '1m' || timeframe === '5m'
+      ? aggregateCandles(candles, 900)
+      : candles;
 
   let wins = 0;
   let losses = 0;
@@ -86,6 +91,8 @@ export function runStrategyBacktest(options: {
     const currentBar = windowSlice[windowSlice.length - 1];
     const cutoffTime = currentBar.time;
 
+    const slice30s = bars30s.filter((b) => b.time <= cutoffTime).slice(-120);
+    const slice1m = bars1m.filter((b) => b.time <= cutoffTime).slice(-120);
     const slice5m = bars5m.filter((b) => b.time <= cutoffTime).slice(-120);
     const slice15m = bars15m.filter((b) => b.time <= cutoffTime).slice(-120);
 
@@ -94,9 +101,9 @@ export function runStrategyBacktest(options: {
       timeframe,
       mtfCandles: {
         '5s': timeframe === '5s' ? windowSlice : undefined,
-        '30s': timeframe === '30s' ? windowSlice : undefined,
-        '1m': windowSlice,
-        '5m': slice5m.length >= 30 ? slice5m : windowSlice,
+        '30s': timeframe === '30s' ? windowSlice : slice30s.length >= 30 ? slice30s : windowSlice,
+        '1m': timeframe === '1m' ? windowSlice : slice1m.length >= 30 ? slice1m : windowSlice,
+        '5m': slice5m.length >= 30 ? slice5m : slice1m.length >= 30 ? slice1m : windowSlice,
         '15m': slice15m.length >= 25 ? slice15m : slice5m.length >= 25 ? slice5m : windowSlice,
       },
       riskLevel,

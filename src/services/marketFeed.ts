@@ -158,15 +158,20 @@ export function createBinanceCryptoStream(
 
   // Subscribe to @trade for sub-second precision (critical for 5s and 30s turbo trades)
   const streams = cryptoPairs.map((p) => `${p.binanceSymbol!.toLowerCase()}@trade`).join('/');
-  const wsUrl = `wss://stream.binance.com:9443/stream?streams=${streams}`;
+  const wsHosts = [
+    `wss://stream.binance.com:9443/stream?streams=${streams}`,
+    `wss://data-stream.binance.vision/stream?streams=${streams}`,
+  ];
 
   let ws: WebSocket | null = null;
   let closedByCaller = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let hostIndex = 0;
   const lastEmitByPair: Record<string, number> = {};
 
   const connect = () => {
     if (closedByCaller) return;
+    const wsUrl = wsHosts[hostIndex % wsHosts.length];
     try {
       ws = new WebSocket(wsUrl);
       ws.onopen = () => onStatusChange?.(true);
@@ -204,7 +209,8 @@ export function createBinanceCryptoStream(
       ws.onclose = () => {
         onStatusChange?.(false);
         if (!closedByCaller) {
-          reconnectTimer = setTimeout(connect, 4000);
+          hostIndex = (hostIndex + 1) % wsHosts.length;
+          reconnectTimer = setTimeout(connect, 3000);
         }
       };
     } catch {

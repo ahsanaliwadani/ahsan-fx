@@ -14,6 +14,7 @@ import { AlertTriangle, Clock, RefreshCw, RotateCcw } from 'lucide-react';
 import { getPairById } from '../engine/constants';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
 import { Candle, ChartOverlays, Timeframe } from '../types/trading';
+import { BrokerIcon, PairIcon, TimeframeIcon } from './AssetIcons';
 
 const TIMEFRAMES: Timeframe[] = ['5s', '30s', '1m', '5m', '15m'];
 
@@ -283,33 +284,40 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
     <section className="flex-1 min-w-0 bg-[#0B1221] border border-slate-800/90 rounded-2xl overflow-hidden flex flex-col">
       <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="font-display font-bold text-base text-[#F8FAFC] whitespace-nowrap">
-            {pair.symbol}
-            {settings.marketMode === 'OTC' ? ' (OTC)' : ''}
-          </h1>
-          <span className="text-xs font-mono-num text-slate-400 whitespace-nowrap">
-            {settings.broker} · {candles.length} bars
+          <div className="flex items-center gap-2.5">
+            <PairIcon pairId={selectedPairId} size={26} />
+            <h1 className="font-display font-bold text-base text-[#F8FAFC] whitespace-nowrap">
+              {pair.symbol}
+              {settings.marketMode === 'OTC' ? ' (OTC)' : ''}
+            </h1>
+          </div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-mono-num text-slate-400 whitespace-nowrap">
+            <BrokerIcon broker={settings.broker} size={16} />
+            <span>
+              {settings.broker} · {candles.length} bars
+            </span>
           </span>
           <span className="flex items-center gap-1.5 text-xs font-mono-num text-slate-300 whitespace-nowrap">
-            <Clock className="w-3.5 h-3.5" />
-            Bar Close: {secondsToClose}s
+            <Clock className="w-3.5 h-3.5 text-[#22C55E]" />
+            <span>Bar Close: {secondsToClose}s</span>
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 bg-[#060B16] p-1 rounded-lg border border-slate-800">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-1 bg-[#060B16] p-1 rounded-xl border border-slate-800 overflow-x-auto">
             {TIMEFRAMES.map((tf) => (
               <button
                 key={tf}
                 type="button"
                 onClick={() => setTimeframe(tf)}
-                className={`px-2.5 py-1 rounded text-xs font-mono-num transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[36px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-xs font-mono-num flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                   timeframe === tf
                     ? 'bg-[#22C55E] text-slate-950 font-bold'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
-                {tf}
+                {timeframe === tf && <TimeframeIcon tf={tf} />}
+                <span>{tf}</span>
               </button>
             ))}
           </div>
@@ -320,7 +328,7 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
                 key={btn.key}
                 type="button"
                 onClick={() => toggleOverlay(btn.key)}
-                className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] border transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[36px] sm:min-h-[30px] flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] border transition-colors cursor-pointer whitespace-nowrap ${
                   overlays[btn.key]
                     ? 'border-slate-600 bg-slate-800 text-slate-100'
                     : 'border-slate-800 bg-[#060B16] text-slate-500 hover:text-slate-300'
@@ -334,7 +342,8 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
               type="button"
               onClick={() => chartRef.current?.timeScale().fitContent()}
               title="Fit chart content"
-              className="p-1.5 rounded-md border border-slate-800 bg-[#060B16] text-slate-400 hover:text-white cursor-pointer"
+              aria-label="Fit chart content"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[30px] sm:min-w-[30px] flex items-center justify-center rounded-lg border border-slate-800 bg-[#060B16] text-slate-400 hover:text-white cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -370,11 +379,11 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
         </div>
       )}
 
-      <div className="relative flex-1 min-h-[460px]">
+      <div className="relative flex-1 min-h-[340px] sm:min-h-[460px] lg:min-h-[540px]">
         {loading && (
           <div className="absolute inset-0 z-10 p-4 space-y-3 bg-[#0B1221]">
             <div className="h-6 w-52 rounded bg-slate-800/70 animate-pulse" />
-            <div className="h-[395px] w-full rounded-lg bg-slate-900/70 animate-pulse" />
+            <div className="h-[290px] sm:h-[395px] w-full rounded-lg bg-slate-900/70 animate-pulse" />
           </div>
         )}
         {!loading && candles.length === 0 && feedError && (
@@ -385,13 +394,13 @@ export const TerminalChart: React.FC<{ secondsToClose: number }> = ({ secondsToC
             <button
               type="button"
               onClick={() => void loadPairData(selectedPairId)}
-              className="mt-4 px-4 py-2 rounded-lg bg-[#22C55E] text-slate-950 font-semibold text-xs cursor-pointer"
+              className="mt-4 min-h-[44px] px-5 py-2 rounded-xl bg-[#22C55E] text-slate-950 font-semibold text-xs cursor-pointer"
             >
               Retry Connection
             </button>
           </div>
         )}
-        <div ref={containerRef} className="w-full h-full min-h-[460px]" />
+        <div ref={containerRef} className="w-full h-full min-h-[340px] sm:min-h-[460px] lg:min-h-[540px]" />
       </div>
     </section>
   );

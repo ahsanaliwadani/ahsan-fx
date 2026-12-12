@@ -62,4 +62,36 @@ describe('Ahsan FX Backtester Engine', () => {
     expect(res.recommended).toBe(false);
     expect(res.equityCurve).toEqual([]);
   });
+
+  it('supports sub-minute 5s backtesting with aggregated 30s and 1m MTF structure', () => {
+    const btc = TRADING_PAIRS[0];
+    const baseTime = 1_700_000_000;
+    const candles5s: Candle[] = [];
+    let price = 65000;
+    for (let i = 0; i < 600; i++) {
+      const open = price;
+      const close = Number((open + Math.sin(i * 0.05) * 14 + 3.5).toFixed(2));
+      candles5s.push({
+        time: baseTime + i * 5,
+        open,
+        high: Math.max(open, close) + 4,
+        low: Math.min(open, close) - 4,
+        close,
+        volume: 120 + (i % 50),
+      });
+      price = close;
+    }
+
+    const res = runStrategyBacktest({
+      pair: btc,
+      timeframe: '5s',
+      candles: candles5s,
+      riskLevel: 'AGGRESSIVE',
+      stepBars: 6,
+    });
+
+    expect(res.timeframe).toBe('5s');
+    expect(res.expiryBars).toBe(1);
+    expect(res.candlesTested).toBe(600);
+  });
 });

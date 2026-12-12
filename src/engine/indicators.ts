@@ -203,6 +203,7 @@ export function snapshotAtIndex(
     adx: adxVal?.adx ?? null,
     pdi: adxVal?.pdi ?? null,
     mdi: adxVal?.mdi ?? null,
+    vwap: getAt(series.vwapSeries),
   };
 }
 
@@ -218,9 +219,14 @@ export function extractLatestIndicators(
       ? s.atrSeries.slice(-25, -1).reduce((acc, v) => acc + v, 0) / Math.max(1, s.atrSeries.slice(-25, -1).length)
       : snap.atr;
 
+  const efficiencyRatio = computeEfficiencyRatio(s.candles, 10);
+  const { ratio: volumeRatio } = computeVolumeRatio(s.candles, 20);
+
   return {
     ...snap,
     atrBaseline,
+    efficiencyRatio: Number(efficiencyRatio.toFixed(3)),
+    volumeRatio: Number(volumeRatio.toFixed(2)),
   };
 }
 
@@ -461,4 +467,194 @@ export function computeSessionVwapSeries(candles: Candle[]): Array<number | null
     out[i] = cumV > 0 ? cumPV / cumV : typical;
   }
   return out;
+}
+
+/**
+ * Kaufman Efficiency Ratio (0..1):
+ * Close to 1.0 = clean directional momentum; close to 0.0 = noisy chop where breakouts fail.
+ */
+export function computeEfficiencyRatio(rawCandles: Candle[], period = 10): number {
+  const candles = validateAndCleanCandles(rawCandles);
+  if (candles.length <= period) return 0.5;
+  const startIdx = candles.length - 1 - period;
+  const netMove = Math.abs(candles[candles.length - 1].close - candles[startIdx].close);
+  let pathSum = 0;
+  for (let i = startIdx + 1; i < candles.length; i++) {
+    pathSum += Math.abs(candles[i].close - candles[i - 1].close);
+  }
+  if (pathSum <= 0) return 0;
+  return Math.max(0, Math.min(1, netMove / pathSum));
+}
+
+export function computeVolumeRatio(
+  rawCandles: Candle[],
+  lookback = 20
+): { ratio: number; hasRealVolume: boolean } {
+  const candles = validateAndCleanCandles(rawCandles);
+  if (candles.length < lookback + 1) {
+    return { ratio: 1, hasRealVolume: false };
+  }
+  const history = candles.slice(-lookback - 1, -1);
+  const vols = history.map((c) => c.volume);
+  const minV = Math.min(...vols);
+  const maxV = Math.max(...vols);
+  if (maxV <= 0 || maxV - minV < 1e-6) {
+    return { ratio: 1, hasRealVolume: false };
+  }
+  const avgVol = vols.reduce((acc, v) => acc + v, 0) / vols.length;
+  if (avgVol <= 0) return { ratio: 1, hasRealVolume: false };
+  const lastVol = candles[candles.length - 1].volume;
+  return { ratio: lastVol / avgVol, hasRealVolume: true };
+}
+
+export interface BreakoutDiagnostics {
+  isUpBreakoutAttempt: boolean;
+  isDownBreakoutAttempt: boolean;
+  falseBreakoutUp: boolean;
+  falseBreakoutDown: boolean;
+  confirmedBreakoutUp: boolean;
+  confirmedBreakoutDown: boolean;
+  bullishDivergence: boolean;
+  bearishDivergence: boolean;
+  efficiencyRatio: number;
+  volumeRatio: number;
+  hasRealVolume: boolean;
+}
+
+export function detectBreakoutQuality(
+  rawCandles: Candle[],
+  rsiSeries: number[],
+  atrVal: number,
+  bbPercentB: number
+): BreakoutDiagnostics {
+  const candles = validateAndCleanCandles(rawCandles);
+  const efficiencyRatio = computeEfficiencyRatio(candles, 10);
+  const { ratio: volumeRatio, hasRealVolume } = computeVolumeRatio(candles, 20);
+
+  if (candles.length < 16) {
+    return {
+      isUpBreakoutAttempt: false,
+      isDownBreakoutAttempt: false,
+      falseBreakoutUp: false,
+      falseBreakoutDown: false,
+      confirmedBreakoutUp: false,
+      confirmedBreakoutDown: false,
+      bullishDivergence: false,
+      bearishDivergence: false,
+      efficiencyRatio,
+      volumeRatio,
+      hasRealVolume,
+    };
+  }
+
+  const last = candles[candles.length - 1];
+  const prev = candles[candles.length - 2];
+  const lookbackBars = candles.slice(-14, -1);
+  const rangeHigh = Math.max(...lookbackBars.map((c) => c.high));
+  const rangeLow = Math.min(...lookbackBars.map((c) => c.low));
+
+  const range = Math.max(1e-9, last.high - last.low);
+  const body = Math.abs(last.close - last.open);
+  const bodyRatio = body / range;
+  const clv = (last.close - last.low) / range;
+  const upperWick = last.high - Math.max(last.open, last.close);
+  const lowerWick = Math.min(last.open, last.close) - last.low;
+
+  // RSI Divergence across recent 12 bars vs current bar
+  let bearishDivergence = false;
+  let bullishDivergence = false;
+  if (rsiSeries.length >= 14) {
+    const latestRsi = rsiSeries[rsiSeries.length - 1];
+    const recentSlice = candles.slice(-13, -2);
+    const recentRsiOffset = rsiSeries.length - candles.length;
+    let priorHigh = -Infinity;
+    let priorHighRsi = 50;
+    let priorLow = Infinity;
+    let priorLowRsi = 50;
+
+    for (let i = 0; i < recentSlice.length; i++) {
+      const candleIdx = candles.length - 13 + i;
+      const rIdx = candleIdx + recentRsiOffset;
+      const barRsi = rIdx >= 0 && rIdx < rsiSeries.length ? rsiSeries[rIdx] : 50;
+      if (recentSlice[i].high > priorHigh) {
+        priorHigh = recentSlice[i].high;
+        priorHighRsi = barRsi;
+      }
+      if (recentSlice[i].low < priorLow) {
+        priorLow = recentSlice[i].low;
+        priorLowRsi = barRsi;
+      }
+    }
+
+    if (last.high >= priorHigh && latestRsi < priorHighRsi - 2.2 && priorHighRsi >= 58) {
+      bearishDivergence = true;
+    }
+    if (last.low <= priorLow && latestRsi > priorLowRsi + 2.2 && priorLowRsi <= 42) {
+      bullishDivergence = true;
+    }
+  }
+
+  const pokeTolerance = atrVal * 0.08;
+  const isUpBreakoutAttempt = last.high > rangeHigh + pokeTolerance || (prev.high > rangeHigh && last.high >= rangeHigh);
+  const isDownBreakoutAttempt = last.low < rangeLow - pokeTolerance || (prev.low < rangeLow && last.low <= rangeLow);
+
+  const failedHoldUp =
+    (last.high > rangeHigh && last.close <= rangeHigh) ||
+    (prev.high > rangeHigh && prev.close <= rangeHigh && last.close <= prev.high);
+  const weakUpMomentum =
+    isUpBreakoutAttempt &&
+    (bodyRatio < 0.40 ||
+      clv < 0.56 ||
+      upperWick > Math.max(body * 0.9, range * 0.4) ||
+      (hasRealVolume && volumeRatio < 0.88) ||
+      efficiencyRatio < 0.25 ||
+      bearishDivergence);
+
+  const falseBreakoutUp = failedHoldUp || weakUpMomentum || (bbPercentB >= 0.94 && upperWick > body * 1.05 && bearishDivergence);
+
+  const failedHoldDown =
+    (last.low < rangeLow && last.close >= rangeLow) ||
+    (prev.low < rangeLow && prev.close >= rangeLow && last.close >= prev.low);
+  const weakDownMomentum =
+    isDownBreakoutAttempt &&
+    (bodyRatio < 0.40 ||
+      clv > 0.44 ||
+      lowerWick > Math.max(body * 0.9, range * 0.4) ||
+      (hasRealVolume && volumeRatio < 0.88) ||
+      efficiencyRatio < 0.25 ||
+      bullishDivergence);
+
+  const falseBreakoutDown = failedHoldDown || weakDownMomentum || (bbPercentB <= 0.06 && lowerWick > body * 1.05 && bullishDivergence);
+
+  const confirmedBreakoutUp =
+    isUpBreakoutAttempt &&
+    !falseBreakoutUp &&
+    last.close > rangeHigh &&
+    bodyRatio >= 0.46 &&
+    clv >= 0.62 &&
+    efficiencyRatio >= 0.30 &&
+    (!hasRealVolume || volumeRatio >= 1.0);
+
+  const confirmedBreakoutDown =
+    isDownBreakoutAttempt &&
+    !falseBreakoutDown &&
+    last.close < rangeLow &&
+    bodyRatio >= 0.46 &&
+    clv <= 0.38 &&
+    efficiencyRatio >= 0.30 &&
+    (!hasRealVolume || volumeRatio >= 1.0);
+
+  return {
+    isUpBreakoutAttempt,
+    isDownBreakoutAttempt,
+    falseBreakoutUp,
+    falseBreakoutDown,
+    confirmedBreakoutUp,
+    confirmedBreakoutDown,
+    bullishDivergence,
+    bearishDivergence,
+    efficiencyRatio,
+    volumeRatio,
+    hasRealVolume,
+  };
 }

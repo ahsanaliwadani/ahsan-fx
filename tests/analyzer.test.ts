@@ -257,4 +257,43 @@ describe('Ahsan FX Engine', () => {
     expect(sig.bestDirection).toBe('UP');
     expect(sig.strength).toBeGreaterThanOrEqual(50);
   });
+
+  it('filters out low-momentum false breakouts and tick snapback traps on 5s timeframe', () => {
+    const c5s = buildTrendingCandles(240, 88000, 0.00035, 5);
+    const prevHigh = Math.max(...c5s.slice(-14, -1).map((c) => c.high));
+    // Construct a classic bull-trap bar: pokes above prior 12-bar high with weak body, long upper rejection wick & closes back below
+    const last = c5s[c5s.length - 1];
+    c5s[c5s.length - 1] = {
+      ...last,
+      open: prevHigh * 0.9996,
+      high: prevHigh * 1.0018,
+      low: prevHigh * 0.9993,
+      close: prevHigh * 0.9997,
+      volume: 40, // low volume participation
+    };
+    const c30s = buildTrendingCandles(120, 87800, 0.0005, 30);
+    const c1m = buildTrendingCandles(90, 87500, 0.0009, 60);
+    const nowMs = Date.now();
+
+    const trapSig = analyzeMarketSignal({
+      pair: btc,
+      timeframe: '5s',
+      mtfCandles: { '5s': c5s, '30s': c30s, '1m': c1m },
+      riskLevel: 'AGGRESSIVE',
+      nowMs,
+      customEvents: [],
+      // 12s ticks initially climbed, last 4s reversed sharply downward
+      recentTicks: [
+        { price: prevHigh * 0.9992, timeMs: nowMs - 10000 },
+        { price: prevHigh * 1.001, timeMs: nowMs - 7000 },
+        { price: prevHigh * 1.0006, timeMs: nowMs - 4000 },
+        { price: prevHigh * 1.0, timeMs: nowMs - 2500 },
+        { price: prevHigh * 0.9995, timeMs: nowMs - 1000 },
+      ],
+    });
+
+    expect(trapSig.direction).toBe('NO TRADE');
+    expect(trapSig.falseBreakoutFiltered).toBe(true);
+    expect(trapSig.breakoutQuality).toBe('FALSE_TRAP');
+  });
 });

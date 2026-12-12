@@ -41,7 +41,8 @@ export function deriveSubMinuteFrom1mCandles(
   candles1m: Candle[],
   subTfSec: 5 | 30,
   pair: PairDefinition,
-  maxBars = 1000
+  maxBars = 1000,
+  maxTimeSec = Math.floor(Date.now() / 1000)
 ): Candle[] {
   if (candles1m.length === 0) return [];
   const subsPerMin = Math.floor(60 / subTfSec);
@@ -49,14 +50,14 @@ export function deriveSubMinuteFrom1mCandles(
   const source1m = candles1m.slice(-barsNeeded1m);
   const out: Candle[] = [];
   const round = (v: number) => Number(v.toFixed(pair.digits));
+  const maxSubBucket = Math.floor(maxTimeSec / subTfSec) * subTfSec;
 
-  for (const bar of source1m) {
+  for (let barIdx = 0; barIdx < source1m.length; barIdx++) {
+    const bar = source1m[barIdx];
+    const isLastBar = barIdx === source1m.length - 1;
     const isBull = bar.close >= bar.open;
     const minSpan = Math.max(bar.high - bar.low, pair.basePrice * pair.volatility * 0.05);
 
-    // Deterministic structural path inside each 1m bar:
-    // Bullish bar: Open -> Low pullback (early) -> High expansion -> Close
-    // Bearish bar: Open -> High pullback (early) -> Low expansion -> Close
     const firstTurnIdx = Math.max(0, Math.floor(subsPerMin * 0.25));
     const secondTurnIdx = Math.max(firstTurnIdx + 1, Math.floor(subsPerMin * 0.75));
     const firstExtreme = isBull ? bar.low : bar.high;
@@ -80,7 +81,15 @@ export function deriveSubMinuteFrom1mCandles(
 
     let prevClose = bar.open;
     for (let s = 0; s < subsPerMin; s++) {
-      const targetClose = Math.min(bar.high, Math.max(bar.low, waypoints[s + 1]));
+      const subTime = bar.time + s * subTfSec;
+      if (isLastBar && subTime > maxSubBucket) {
+        break;
+      }
+      const nextSubTime = bar.time + (s + 1) * subTfSec;
+      const isCurrentLiveSub = isLastBar && nextSubTime > maxSubBucket;
+      const targetClose = isCurrentLiveSub
+        ? bar.close
+        : Math.min(bar.high, Math.max(bar.low, waypoints[s + 1]));
       const wickPad = minSpan * 0.04;
       const high = Math.min(
         bar.high,
@@ -96,7 +105,7 @@ export function deriveSubMinuteFrom1mCandles(
       );
 
       out.push({
-        time: bar.time + s * subTfSec,
+        time: subTime,
         open: round(prevClose),
         high: round(Math.max(high, prevClose, targetClose)),
         low: round(Math.min(low, prevClose, targetClose)),

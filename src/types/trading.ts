@@ -104,6 +104,9 @@ export interface IndicatorSnapshot {
   adx: number | null;
   pdi: number | null;
   mdi: number | null;
+  vwap?: number | null;
+  efficiencyRatio?: number | null;
+  volumeRatio?: number | null;
 }
 
 export interface NewsWarning {
@@ -135,6 +138,10 @@ export interface SignalAnalysis {
   indicators: IndicatorSnapshot;
   newsWarning: NewsWarning;
   atrStatus: 'NORMAL' | 'LOW' | 'SPIKE';
+  falseBreakoutFiltered?: boolean;
+  breakoutQuality?: 'CONFIRMED' | 'FALSE_TRAP' | 'NONE';
+  efficiencyRatio?: number;
+  tickEfficiency?: number;
   evaluatedAt: number;
 }
 

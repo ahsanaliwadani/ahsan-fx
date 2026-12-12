@@ -47,10 +47,23 @@ async function callApp(path: string, method = 'GET', body?: unknown) {
 }
 
 describe('Express API Routes', () => {
-  it('returns health status cleanly', async () => {
+  it('returns health status cleanly with Ahsan FX brand', async () => {
     const res = await callApp('/api/health');
     expect(res.status).toBe(200);
     expect(res.json.ok).toBe(true);
+    expect(res.json.brand).toBe('Ahsan FX');
+  });
+
+  it('fetches live crypto candles or returns explicit 502 error', async () => {
+    const res = await callApp('/api/crypto/candles?symbol=BTCUSDT&interval=1m&limit=60');
+    if (res.status === 200) {
+      expect(res.json.source).toBe('BINANCE_REST');
+      expect(Array.isArray(res.json.candles)).toBe(true);
+      expect(res.json.candles.length).toBeGreaterThan(0);
+    } else {
+      expect(res.status).toBe(502);
+      expect(res.json.source).toBe('ERROR');
+    }
   });
 
   it('never returns DEMO_REQUIRED on /api/forex/candles; fetches live forex or returns explicit network error', async () => {
