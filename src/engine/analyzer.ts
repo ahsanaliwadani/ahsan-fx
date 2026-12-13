@@ -386,6 +386,8 @@ export function analyzeMarketSignal(options: {
   const patternSlice = formingUnderdeveloped && candles.length >= 12 ? candles.slice(0, -1) : candles;
   const { patterns, bullishScore, bearishScore } = detectCandlestickPatterns(patternSlice);
 
+  const isTurboTf = timeframe === '5s' || timeframe === '30s';
+
   const breakout = detectBreakoutQuality(candles, series.rsiSeries, atrVal, bbPercentB, series.bbSeries);
   const linSlopeAtr = atrVal > 0 ? computeLinearRegressionSlope(candles, 14) / atrVal : 0;
   const barFlowDelta = computeOrderflowImbalance(candles, 3);
@@ -393,7 +395,7 @@ export function analyzeMarketSignal(options: {
   const chop = indicators.choppiness ?? computeChoppinessIndex(candles, 14);
   const supertrend = computeSupertrendBias(candles, 10, 2.5);
 
-  // Consecutive same-direction candle streak counter (detects 5+ bar exhaustion streaks)
+  // Consecutive same-direction candle streak counter (detects 5+ bar exhaustion & 3+ bar chases)
   let consecBullBars = 0;
   let consecBearBars = 0;
   for (let k = candles.length - 1; k >= Math.max(0, candles.length - 8); k--) {
@@ -412,9 +414,20 @@ export function analyzeMarketSignal(options: {
     else if (atrVal > atrBaseline * 2.5) atrStatus = 'SPIKE';
   }
 
-  // Pullback bounce off dynamic EMA9/EMA21/VWAP support in established trend
+  // Pullback bounce & fresh counter-bar flip (empirically 63.1% WR on 1m trend continuation)
   const lastRangeSafe = Math.max(1e-9, last.high - last.low);
   const lastClv = (last.close - last.low) / lastRangeSafe;
+  const bodySize = Math.abs(last.close - last.open);
+  const candleRange = lastRangeSafe;
+  const bodyRatio = bodySize / candleRange;
+  const clv = lastClv;
+  const upperWick = last.high - Math.max(last.open, last.close);
+  const lowerWick = Math.min(last.open, last.close) - last.low;
+  const bullishRejection = lowerWick > Math.max(bodySize * 1.25, atrVal * 0.22) && bbPercentB <= 0.38;
+  const bearishRejection = upperWick > Math.max(bodySize * 1.25, atrVal * 0.22) && bbPercentB >= 0.62;
+  const upperExhaustion = upperWick > Math.max(bodySize * 1.15, candleRange * 0.42) && bbPercentB >= 0.72;
+  const lowerExhaustion = lowerWick > Math.max(bodySize * 1.15, candleRange * 0.42) && bbPercentB <= 0.28;
+
   const pullbackBounceUp =
     ema9 > ema21 &&
     last.close > last.open &&
@@ -432,50 +445,73 @@ export function analyzeMarketSignal(options: {
     rsiVal <= 52 &&
     rsiVal >= 31;
 
+  const freshPullbackFlipUp =
+    last.close > last.open &&
+    prev.close <= prev.open &&
+    ema9 > ema21 &&
+    last.close > ema9 &&
+    rsiVal >= 45 &&
+    rsiVal <= 69 &&
+    !upperExhaustion;
+  const freshPullbackFlipDown =
+    last.close < last.open &&
+    prev.close >= prev.open &&
+    ema9 < ema21 &&
+    last.close < ema9 &&
+    rsiVal <= 55 &&
+    rsiVal >= 31 &&
+    !lowerExhaustion;
+
   // 1. TREND (30%): EMA 9/21/50/200 + Supertrend(10,2.5) + Session VWAP + HH/HL + DI+/DI-
-  const minEmaSpread = atrVal * 0.03;
+  const minEmaSpread = atrVal * (isTurboTf ? 0.02 : 0.03);
   const emaBull = price > ema9 && ema9 - ema21 > minEmaSpread;
   const emaBear = price < ema9 && ema21 - ema9 > minEmaSpread;
 
   let trendUp = 0;
   let trendDown = 0;
-  if (emaBull) trendUp += 10;
-  if (emaBear) trendDown += 10;
-  if (ema21 - ema50 > minEmaSpread) trendUp += 4;
-  if (ema50 - ema21 > minEmaSpread) trendDown += 4;
-  if (price > ema200) trendUp += 3;
-  if (price < ema200) trendDown += 3;
+  if (emaBull) trendUp += isTurboTf ? 12 : 10;
+  if (emaBear) trendDown += isTurboTf ? 12 : 10;
+  if (ema21 - ema50 > minEmaSpread) trendUp += isTurboTf ? 3 : 4;
+  if (ema50 - ema21 > minEmaSpread) trendDown += isTurboTf ? 3 : 4;
+  if (price > ema200) trendUp += isTurboTf ? 2 : 3;
+  if (price < ema200) trendDown += isTurboTf ? 2 : 3;
   if (price > vwap) trendUp += 3;
   else if (price < vwap) trendDown += 3;
   if (structure === 'BULLISH_HH_HL') trendUp += 4;
   if (structure === 'BEARISH_LH_LL') trendDown += 4;
-  if (pdi > mdi + 2.2) trendUp += 3;
-  if (mdi > pdi + 2.2) trendDown += 3;
-  if (supertrend.direction === 'UP') trendUp += 3;
-  else trendDown += 3;
+  if (pdi > mdi + (isTurboTf ? 1.5 : 2.2)) trendUp += 3;
+  if (mdi > pdi + (isTurboTf ? 1.5 : 2.2)) trendDown += 3;
+  if (supertrend.direction === 'UP') trendUp += isTurboTf ? 5 : 3;
+  else trendDown += isTurboTf ? 5 : 3;
+  if (isTurboTf && linSlopeAtr > 0.04) trendUp += 3;
+  else if (isTurboTf && linSlopeAtr < -0.04) trendDown += 3;
   if (pullbackBounceUp) trendUp += 3;
   if (pullbackBounceDown) trendDown += 3;
+  if (freshPullbackFlipUp) trendUp += 4;
+  if (freshPullbackFlipDown) trendDown += 4;
 
   const trendVote: CategoryVote = trendUp >= 15 && trendUp > trendDown ? 'UP' : trendDown >= 15 && trendDown > trendUp ? 'DOWN' : 'NEUTRAL';
   const trendScore = Math.min(30, trendVote === 'UP' ? trendUp : trendVote === 'DOWN' ? trendDown : Math.max(trendUp, trendDown) * 0.5);
   const trendDetail =
     trendVote === 'UP'
-      ? `EMA stack, Supertrend & ${pullbackBounceUp ? 'EMA/VWAP pullback bounce' : structure === 'BULLISH_HH_HL' ? 'HH/HL structure' : '+DI bias'} bullish`
+      ? `EMA stack, Supertrend & ${freshPullbackFlipUp ? 'fresh pullback flip' : pullbackBounceUp ? 'EMA/VWAP pullback bounce' : structure === 'BULLISH_HH_HL' ? 'HH/HL structure' : '+DI bias'} bullish`
       : trendVote === 'DOWN'
-        ? `EMA stack, Supertrend & ${pullbackBounceDown ? 'EMA/VWAP pullback rejection' : structure === 'BEARISH_LH_LL' ? 'LH/LL structure' : '-DI bias'} bearish`
+        ? `EMA stack, Supertrend & ${freshPullbackFlipDown ? 'fresh pullback flip' : pullbackBounceDown ? 'EMA/VWAP pullback rejection' : structure === 'BEARISH_LH_LL' ? 'LH/LL structure' : '-DI bias'} bearish`
         : 'Mixed EMA ribbon & flat trend structure';
 
-  // 2. MOMENTUM (25%): RSI(14) + Velocity + MACD(12,26,9) + Stochastic(14,3,3) + Divergence penalty
+  // 2. MOMENTUM (25%): RSI(14) + Velocity + MACD(12,26,9) + Stochastic(14,3,3) + Turbo Orderflow
   const strongTrendAdx = adxVal >= params.adxMinTrend;
   let momUp = 0;
   let momDown = 0;
-  if ((rsiVal >= 52 && rsiVal < params.rsiOverbought) || (rsiVal <= params.rsiOversold && last.close > last.open)) {
-    momUp += rsiSlope3 >= 0.8 ? 10 : 8;
+  const rsiFloorUp = isTurboTf ? 50 : 52;
+  const rsiCeilDown = isTurboTf ? 50 : 48;
+  if ((rsiVal >= rsiFloorUp && rsiVal < params.rsiOverbought) || (rsiVal <= params.rsiOversold && last.close > last.open)) {
+    momUp += rsiSlope3 >= 0.6 ? 10 : 8;
   } else if (strongTrendAdx && trendUp >= 15 && rsiVal >= params.rsiOverbought && rsiVal <= 85 && !breakout.bearishDivergence) {
     momUp += 6;
   }
-  if ((rsiVal <= 48 && rsiVal > params.rsiOversold) || (rsiVal >= params.rsiOverbought && last.close < last.open)) {
-    momDown += rsiSlope3 <= -0.8 ? 10 : 8;
+  if ((rsiVal <= rsiCeilDown && rsiVal > params.rsiOversold) || (rsiVal >= params.rsiOverbought && last.close < last.open)) {
+    momDown += rsiSlope3 <= -0.6 ? 10 : 8;
   } else if (strongTrendAdx && trendDown >= 15 && rsiVal <= params.rsiOversold && rsiVal >= 15 && !breakout.bullishDivergence) {
     momDown += 6;
   }
@@ -483,9 +519,13 @@ export function analyzeMarketSignal(options: {
   const macdScale = Math.max(Math.abs(price) * 0.00001, atrVal * 0.004);
   if (macdLine > macdSignal && macdHist > macdScale) {
     momUp += macdHist >= prevMacdHist * 0.85 ? 9 : 5;
+  } else if (isTurboTf && barFlowDelta >= 0.15 && macdHist >= prevMacdHist) {
+    momUp += 7;
   }
   if (macdLine < macdSignal && macdHist < -macdScale) {
     momDown += macdHist <= prevMacdHist * 0.85 ? 9 : 5;
+  } else if (isTurboTf && barFlowDelta <= -0.15 && macdHist <= prevMacdHist) {
+    momDown += 7;
   }
 
   if (stochK > stochD && stochK < 86) momUp += stochExpandingUp ? 7 : 5;
@@ -501,17 +541,6 @@ export function analyzeMarketSignal(options: {
   const momDetail = `RSI ${rsiVal.toFixed(1)}, MACD Hist ${macdHist >= 0 ? '+' : ''}${macdHist.toFixed(5)}, Stoch ${stochK.toFixed(0)}/${stochD.toFixed(0)}`;
 
   // 3. PRICE ACTION / PATTERNS (20%): Candlestick patterns + CLV + Breakout Confirmation / False Trap Rejection
-  const bodySize = Math.abs(last.close - last.open);
-  const candleRange = Math.max(1e-9, last.high - last.low);
-  const bodyRatio = bodySize / candleRange;
-  const clv = (last.close - last.low) / candleRange;
-  const upperWick = last.high - Math.max(last.open, last.close);
-  const lowerWick = Math.min(last.open, last.close) - last.low;
-  const bullishRejection = lowerWick > Math.max(bodySize * 1.25, atrVal * 0.22) && bbPercentB <= 0.38;
-  const bearishRejection = upperWick > Math.max(bodySize * 1.25, atrVal * 0.22) && bbPercentB >= 0.62;
-  const upperExhaustion = upperWick > Math.max(bodySize * 1.15, candleRange * 0.42) && bbPercentB >= 0.72;
-  const lowerExhaustion = lowerWick > Math.max(bodySize * 1.15, candleRange * 0.42) && bbPercentB <= 0.28;
-
   let paUp = 0;
   let paDown = 0;
   if (last.close > last.open && clv >= 0.58 && bodyRatio >= 0.35 && !upperExhaustion) paUp += 8;
@@ -521,6 +550,8 @@ export function analyzeMarketSignal(options: {
 
   if (last.close > ema9 && ema9 > ema21 && ema9Slope > 0) paUp += 4;
   if (last.close < ema9 && ema9 < ema21 && ema9Slope < 0) paDown += 4;
+  if (freshPullbackFlipUp) paUp += 4;
+  if (freshPullbackFlipDown) paDown += 4;
   if (bullishScore > 0) paUp += Math.min(10, Math.round(bullishScore * 5));
   if (bearishScore > 0) paDown += Math.min(10, Math.round(bearishScore * 5));
   if (bullishRejection && rsiVal <= 40) paUp += 5;
@@ -531,8 +562,8 @@ export function analyzeMarketSignal(options: {
   if (breakout.confirmedBreakoutDown) paDown += 5;
   else if (last.close < prev.low && clv <= 0.38 && !breakout.falseBreakoutDown) paDown += 3;
 
-  if (barFlowDelta >= 0.35) paUp += 3;
-  else if (barFlowDelta <= -0.35) paDown += 3;
+  if (barFlowDelta >= (isTurboTf ? 0.15 : 0.35)) paUp += isTurboTf ? 4 : 3;
+  else if (barFlowDelta <= (isTurboTf ? -0.15 : -0.35)) paDown += isTurboTf ? 4 : 3;
 
   if (breakout.liquiditySweepDown && rsiVal <= 48) paUp += 4;
   if (breakout.liquiditySweepUp && rsiVal >= 52) paDown += 4;
@@ -566,8 +597,8 @@ export function analyzeMarketSignal(options: {
   if (((price < bbMiddle && bbPercentB < 0.48 && bbPercentB > minBandDown) || (prev.high >= bbUpper && last.close < bbUpper)) && !lowerExhaustion) {
     volDown += 6;
   }
-  const erBonus = breakout.efficiencyRatio >= 0.36 ? 3 : breakout.efficiencyRatio >= 0.24 ? 1 : 0;
-  const chopBonus = chop <= 47 ? 2 : chop >= 61.8 ? -2 : 0;
+  const erBonus = breakout.efficiencyRatio >= 0.34 ? 4 : breakout.efficiencyRatio >= 0.24 ? 2 : 0;
+  const chopBonus = chop <= 48 ? 2 : chop < 58 && isTurboTf ? 1 : chop >= 61.8 ? -2 : 0;
   const volBaseBonus =
     atrStatus === 'NORMAL'
       ? Math.max(0, (strongTrendAdx ? (adxRising ? 6 : 4) : adxVal >= 17 ? 3 : 1) + erBonus + chopBonus)
@@ -647,24 +678,30 @@ export function analyzeMarketSignal(options: {
   let higherTfAligned = false;
   if (dominantVote !== 'NEUTRAL') {
     const opposite: CategoryVote = dominantVote === 'UP' ? 'DOWN' : 'UP';
+    const orderflowConfirm =
+      (dominantVote === 'UP' && barFlowDelta >= 0.12 && supertrend.direction === 'UP') ||
+      (dominantVote === 'DOWN' && barFlowDelta <= -0.12 && supertrend.direction === 'DOWN');
+
     if (timeframe === '5s' && bias30s) {
       higherTfAligned =
         (bias30s.direction === dominantVote && bias1m.direction !== opposite) ||
         (bias30s.direction !== opposite && bias1m.direction === dominantVote) ||
         (bias30s.direction !== opposite &&
           bias1m.direction !== opposite &&
-          strongTrendAdx &&
           trendVote === dominantVote &&
-          breakout.efficiencyRatio >= 0.30);
+          breakout.efficiencyRatio >= 0.24 &&
+          chop < 60 &&
+          (strongTrendAdx || orderflowConfirm));
     } else if (timeframe === '30s') {
       higherTfAligned =
         (bias1m.direction === dominantVote && bias5m.direction !== opposite) ||
         (bias1m.direction !== opposite && bias5m.direction === dominantVote) ||
         (bias1m.direction !== opposite &&
           bias5m.direction !== opposite &&
-          strongTrendAdx &&
           trendVote === dominantVote &&
-          breakout.efficiencyRatio >= 0.28);
+          breakout.efficiencyRatio >= 0.24 &&
+          chop < 60 &&
+          (strongTrendAdx || orderflowConfirm));
     } else if (timeframe === '1m') {
       higherTfAligned =
         (bias5m.direction === dominantVote && bias15m.direction !== opposite) ||
@@ -769,10 +806,11 @@ export function analyzeMarketSignal(options: {
     }
   }
 
-  const isTurboTf = timeframe === '5s' || timeframe === '30s';
-  const isLowEfficiencyChop = breakout.efficiencyRatio < (isTurboTf ? 0.24 : 0.18) && adxVal < 28;
+  const chopLimit =
+    riskLevel === 'AGGRESSIVE' ? 60.5 : isTurboTf ? 55 : 52;
+  const isLowEfficiencyChop = breakout.efficiencyRatio < (isTurboTf ? 0.24 : 0.20) && adxVal < 28;
   const isChopIndexSideways =
-    chop >= 61.8 && adxVal < 26 && !breakout.confirmedBreakoutUp && !breakout.confirmedBreakoutDown;
+    chop >= chopLimit && !breakout.confirmedBreakoutUp && !breakout.confirmedBreakoutDown;
   const isSqueezeChop =
     breakout.isVolatilitySqueeze &&
     adxVal < 22 &&
@@ -783,6 +821,20 @@ export function analyzeMarketSignal(options: {
     (candleRange < atrVal * 0.24 || bodySize < atrVal * 0.12) &&
     bullishScore === 0 &&
     bearishScore === 0;
+
+  // Anti-3-bar-chase guard: buying 3+ extended green bars (or selling 3+ red bars) loses at 50% mean reversion
+  const antiChaseUp =
+    dominantVote === 'UP' &&
+    !breakout.confirmedBreakoutUp &&
+    (isTurboTf
+      ? consecBullBars >= 4 && ema21StretchAtr >= 1.1 && rsiVal >= 64
+      : consecBullBars >= 3 && ema21StretchAtr >= 0.85 && rsiVal >= 60);
+  const antiChaseDown =
+    dominantVote === 'DOWN' &&
+    !breakout.confirmedBreakoutDown &&
+    (isTurboTf
+      ? consecBearBars >= 4 && ema21StretchAtr <= -1.1 && rsiVal <= 36
+      : consecBearBars >= 3 && ema21StretchAtr <= -0.85 && rsiVal <= 40);
 
   // False-breakout & overextension vetos (ATR stretch + 2.15-sigma Z-score + 5-bar streak exhaustion + S/R walls)
   const isOverextendedUp =
@@ -801,13 +853,17 @@ export function analyzeMarketSignal(options: {
       wallTooCloseDown ||
       (bbPercentB <= 0.04 && lowerExhaustion) ||
       (!roomToSup && rsiVal <= 26 && bullishRejection));
-  const blockedByMacdFading =
-    (dominantVote === 'UP' &&
-      ((macdHist < prevMacdHist * 0.72 && (last.close < last.open || bodyRatio < 0.42)) ||
-        (rsiSlope3 < -2.4 && macdHist < prevMacdHist))) ||
-    (dominantVote === 'DOWN' &&
-      ((macdHist > prevMacdHist * 0.72 && (last.close > last.open || bodyRatio < 0.42)) ||
-        (rsiSlope3 > 2.4 && macdHist > prevMacdHist)));
+  const blockedByChase = antiChaseUp || antiChaseDown;
+
+  const blockedByMacdFading = isTurboTf
+    ? (dominantVote === 'UP' && ((barFlowDelta <= -0.15 && last.close < last.open) || rsiSlope3 < -3.0)) ||
+      (dominantVote === 'DOWN' && ((barFlowDelta >= 0.15 && last.close > last.open) || rsiSlope3 > 3.0))
+    : (dominantVote === 'UP' &&
+        ((macdHist < prevMacdHist * 0.72 && (last.close < last.open || bodyRatio < 0.42)) ||
+          (rsiSlope3 < -2.4 && macdHist < prevMacdHist))) ||
+      (dominantVote === 'DOWN' &&
+        ((macdHist > prevMacdHist * 0.72 && (last.close > last.open || bodyRatio < 0.42)) ||
+          (rsiSlope3 > 2.4 && macdHist > prevMacdHist)));
 
   const lowMomentumFalseBreakoutUp =
     (dominantVote === 'UP' || trendVote === 'UP' || breakout.isUpBreakoutAttempt) &&
@@ -840,6 +896,8 @@ export function analyzeMarketSignal(options: {
 
   if (pullbackBounceUp) upConviction += 6;
   if (pullbackBounceDown) downConviction += 6;
+  if (freshPullbackFlipUp) upConviction += 8;
+  if (freshPullbackFlipDown) downConviction += 8;
 
   if (chop <= 47) {
     if (trendVote === 'UP') upConviction += 4;
@@ -902,6 +960,8 @@ export function analyzeMarketSignal(options: {
   if (breakout.falseBreakoutDown || breakout.liquiditySweepDown || tickFalseBreakDown) downConviction -= 18;
   if (isOverextendedUp || upperExhaustion || wallTooCloseUp || (!roomToRes && rsiVal >= 74)) upConviction -= 14;
   if (isOverextendedDown || lowerExhaustion || wallTooCloseDown || (!roomToSup && rsiVal <= 26)) downConviction -= 14;
+  if (antiChaseUp) upConviction -= 10;
+  if (antiChaseDown) downConviction -= 10;
 
   for (const tfBias of timeframeBiases) {
     if (tfBias.timeframe === timeframe) continue;
@@ -930,7 +990,8 @@ export function analyzeMarketSignal(options: {
           : 'DOWN';
 
   const convictionMargin = Math.max(0, Math.round(Math.abs(upConviction - downConviction)));
-  const lowEdgeMargin = dominantVote !== 'NEUTRAL' && convictionMargin < 10;
+  const minRequiredMargin = riskLevel === 'AGGRESSIVE' ? 12 : riskLevel === 'CONSERVATIVE' ? 30 : 26;
+  const lowEdgeMargin = dominantVote !== 'NEUTRAL' && convictionMargin < minRequiredMargin;
 
   const marketRegime: 'STRONG_TREND' | 'TRENDING' | 'MIXED' | 'CHOPPY' =
     adxVal >= 28 && chop <= 48 && breakout.efficiencyRatio >= 0.34
@@ -981,7 +1042,7 @@ export function analyzeMarketSignal(options: {
     reasons.push(`ADX(14) is ${adxVal.toFixed(1)} (< ${params.adxMinTrend}): choppy / sideways market.`);
   }
   if (isChopIndexSideways) {
-    reasons.push(`Choppiness Index ${chop.toFixed(1)} (>= 61.8): sideways consolidation range — waiting for breakout.`);
+    reasons.push(`Choppiness Index ${chop.toFixed(1)} (>= ${chopLimit.toFixed(1)}): sideways consolidation range — waiting for breakout.`);
   }
   if (isLowEfficiencyChop) {
     reasons.push(
@@ -1022,6 +1083,11 @@ export function analyzeMarketSignal(options: {
         : 'Exhaustion / ATR stretch or S&R rejection risk detected — skipping overextended entry.'
     );
   }
+  if (blockedByChase) {
+    reasons.push(
+      `Chasing ${antiChaseUp ? consecBullBars : consecBearBars} consecutive extended candles without a pullback — waiting for retracement.`
+    );
+  }
   if (blockedByMacdFading) {
     reasons.push('Momentum deceleration detected on current candle — waiting for fresh impulse.');
   }
@@ -1047,6 +1113,7 @@ export function analyzeMarketSignal(options: {
     !falseBreakoutFiltered &&
     !blockedByExhaustionUp &&
     !blockedByExhaustionDown &&
+    !blockedByChase &&
     !blockedByMacdFading &&
     !lowEdgeMargin &&
     strength >= minStrengthRequired

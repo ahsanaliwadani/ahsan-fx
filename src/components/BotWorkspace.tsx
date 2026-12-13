@@ -10,6 +10,7 @@ import {
   Info,
   Play,
   RotateCw,
+  ShieldAlert,
   Square,
   Trash2,
   XCircle,
@@ -259,11 +260,13 @@ export const BotWorkspace: React.FC<{ secondsToClose: number; nowMs: number }> =
         : '#EF4444'
       : effectiveDirection === 'UP'
         ? '#22C55E'
-        : effectiveDirection === 'DOWN'
+        : effectiveDirection === 'DOWN' || effectiveDirection === 'LOCKED'
           ? '#EF4444'
-          : effectiveDirection === 'ANALYZING'
-            ? '#38BDF8'
-            : '#22C55E';
+          : effectiveDirection === 'NO TRADE'
+            ? '#F59E0B'
+            : effectiveDirection === 'ANALYZING'
+              ? '#38BDF8'
+              : '#22C55E';
 
   const completedPairDigits = lastCompletedTrade
     ? getPairById(
@@ -411,7 +414,9 @@ export const BotWorkspace: React.FC<{ secondsToClose: number; nowMs: number }> =
                 <div className="relative w-[240px] h-[240px] flex items-center justify-center">
                   <InstrumentBezelSvg size={240} value={analysisProgress} max={100} color="#38BDF8" />
                   <div className="w-44 h-44 rounded-full bg-[#060B16] border border-slate-800 flex flex-col items-center justify-center text-center px-3">
-                    <span className="text-[11px] font-medium text-cyan-300 tracking-wide">Analyzing</span>
+                    <span className="text-[11px] font-medium text-cyan-300 tracking-wide">
+                      Scanning Live Setup
+                    </span>
                     <span className="font-mono-num text-3xl font-bold text-[#F8FAFC] mt-0.5">
                       {analysisProgress}%
                     </span>
@@ -420,6 +425,10 @@ export const BotWorkspace: React.FC<{ secondsToClose: number; nowMs: number }> =
                     </span>
                   </div>
                 </div>
+
+                <p className="text-[11px] text-slate-400 text-center max-w-sm">
+                  Waiting for aligned trend, momentum & tick impulse before locking an entry.
+                </p>
 
                 <div className="w-full grid grid-cols-2 sm:grid-cols-4 gap-2 text-center pt-1">
                   {analysisSteps.map((step) => (
@@ -506,15 +515,25 @@ export const BotWorkspace: React.FC<{ secondsToClose: number; nowMs: number }> =
                     <button
                       type="button"
                       disabled={isLocked}
-                      onClick={effectiveDirection === 'LOCKED' ? stopBot : triggerBotTradeTimer}
+                      onClick={
+                        effectiveDirection === 'LOCKED'
+                          ? stopBot
+                          : effectiveDirection === 'NO TRADE'
+                            ? startBotAnalysis
+                            : triggerBotTradeTimer
+                      }
                       className={`w-44 h-44 rounded-full bg-[#060B16] border transition-transform hover:scale-[1.02] active:scale-[0.98] flex flex-col items-center justify-center text-center px-3 cursor-pointer ${
                         effectiveDirection === 'UP'
                           ? 'border-emerald-500/45 shadow-[0_0_36px_rgba(34,197,94,0.16)]'
-                          : 'border-red-500/45 shadow-[0_0_36px_rgba(239,68,68,0.16)]'
+                          : effectiveDirection === 'NO TRADE'
+                            ? 'border-amber-500/45 shadow-[0_0_36px_rgba(245,158,11,0.16)]'
+                            : 'border-red-500/45 shadow-[0_0_36px_rgba(239,68,68,0.16)]'
                       }`}
                     >
                       {effectiveDirection === 'UP' ? (
                         <ArrowUp className="w-7 h-7 text-[#22C55E]" />
+                      ) : effectiveDirection === 'NO TRADE' ? (
+                        <ShieldAlert className="w-7 h-7 text-[#F59E0B]" />
                       ) : (
                         <ArrowDown className="w-7 h-7 text-[#EF4444]" />
                       )}
@@ -522,21 +541,27 @@ export const BotWorkspace: React.FC<{ secondsToClose: number; nowMs: number }> =
                         className={`font-display font-bold text-2xl leading-tight mt-0.5 ${
                           effectiveDirection === 'LOCKED'
                             ? 'text-[#EF4444]'
-                            : effectiveDirection === 'UP'
-                              ? 'text-[#22C55E]'
-                              : 'text-[#EF4444]'
+                            : effectiveDirection === 'NO TRADE'
+                              ? 'text-[#F59E0B]'
+                              : effectiveDirection === 'UP'
+                                ? 'text-[#22C55E]'
+                                : 'text-[#EF4444]'
                         }`}
                       >
                         {effectiveDirection === 'LOCKED'
                           ? 'LOCKED'
-                          : effectiveDirection === 'UP'
-                            ? 'CALL / UP'
-                            : 'PUT / DOWN'}
+                          : effectiveDirection === 'NO TRADE'
+                            ? 'WAIT'
+                            : effectiveDirection === 'UP'
+                              ? 'CALL / UP'
+                              : 'PUT / DOWN'}
                       </span>
                       <span className="font-mono-num text-xs text-slate-300 mt-1">
                         {effectiveDirection === 'LOCKED'
                           ? 'Daily limit hit'
-                          : `Strength ${displaySignal.strength}/100`}
+                          : effectiveDirection === 'NO TRADE'
+                            ? `No Edge · Str ${displaySignal.strength}/100`
+                            : `Strength ${displaySignal.strength}/100`}
                       </span>
                     </button>
                   )}
@@ -570,8 +595,22 @@ export const BotWorkspace: React.FC<{ secondsToClose: number; nowMs: number }> =
                       className="py-2.5 px-5 rounded-xl bg-[#22C55E] hover:bg-emerald-400 text-slate-950 font-display font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
                     >
                       <RotateCw className="w-3.5 h-3.5" />
-                      <span>Next Trade</span>
+                      <span>{effectiveDirection === 'NO TRADE' ? 'Scan Again' : 'Next Trade'}</span>
                     </button>
+
+                    {effectiveDirection === 'NO TRADE' &&
+                      bestActivePair &&
+                      bestActivePair.direction !== 'NO TRADE' &&
+                      bestActivePair.pairId !== selectedPairId && (
+                        <button
+                          type="button"
+                          onClick={() => analyzeBestPair(bestActivePair.pairId)}
+                          className="py-2.5 px-4 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-display font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Award className="w-3.5 h-3.5" />
+                          <span>Switch to {bestActivePair.symbol}</span>
+                        </button>
+                      )}
 
                     <button
                       type="button"

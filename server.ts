@@ -12,6 +12,7 @@ import { deriveSubMinuteFrom1mCandles } from './src/services/demoFeed';
 import type { RiskPreset, Timeframe } from './src/types/trading';
 
 const ALLOWED_INTERVALS = new Set(['1m', '5m', '15m']);
+const ALLOWED_CRYPTO_INTERVALS = new Set(['1s', '1m', '5m', '15m']);
 
 const YAHOO_FOREX_SYMBOLS: Record<string, string> = {
   'EUR/USD': 'EURUSD=X',
@@ -226,6 +227,10 @@ async function fetchCryptoCandlesWithFallbacks(
     } catch (err) {
       errors.push(err instanceof Error ? err.message : 'Binance network error');
     }
+  }
+
+  if (interval === '1s') {
+    throw new Error(`Unable to load live 1s crypto candles (${errors.join(' | ') || 'upstream unreachable'})`);
   }
 
   // 2. OKX Public Market Candles fallback
@@ -801,12 +806,12 @@ export function createSignalAnalyzerApp() {
     const interval = String(req.query.interval || '1m');
     const limit = Math.min(1000, Math.max(50, Number(req.query.limit) || 1000));
 
-    if (!ALLOWED_INTERVALS.has(interval)) {
-      res.status(400).json({ error: 'Invalid interval. Allowed: 1m, 5m, 15m' });
+    if (!ALLOWED_CRYPTO_INTERVALS.has(interval)) {
+      res.status(400).json({ error: 'Invalid interval. Allowed: 1s, 1m, 5m, 15m' });
       return;
     }
 
-    const ttlMs = interval === '1m' ? 8000 : 25000;
+    const ttlMs = interval === '1s' ? 1500 : interval === '1m' ? 8000 : 25000;
     try {
       const { candles, source } = await cachedFetch(`crypto:candles:${symbol}:${interval}:${limit}`, ttlMs, () =>
         fetchCryptoCandlesWithFallbacks(symbol, interval, limit)
@@ -1226,8 +1231,31 @@ export function createSignalAnalyzerApp() {
 
       const candles5m = aggregateCandles(candles1m, 300);
       const candles15m = aggregateCandles(candles1m, 900);
-      const candles30s = timeframe === '5s' || timeframe === '30s' ? deriveSubMinuteFrom1mCandles(candles1m, 30, pair, 400) : [];
-      const candles5s = timeframe === '5s' ? deriveSubMinuteFrom1mCandles(candles1m, 5, pair, 600) : [];
+      let candles30s: ReturnType<typeof aggregateCandles> = [];
+      let candles5s: ReturnType<typeof aggregateCandles> = [];
+      if (timeframe === '5s' || timeframe === '30s') {
+        if (pair.assetClass === 'CRYPTO' && pair.binanceSymbol) {
+          try {
+            const c1s = (
+              await cachedFetch(`crypto:candles:${pair.binanceSymbol}:1s:1000`, 1500, () =>
+                fetchCryptoCandlesWithFallbacks(pair.binanceSymbol!, '1s', 1000)
+              )
+            ).candles;
+            const real5s = aggregateCandles(c1s, 5);
+            const real30s = aggregateCandles(c1s, 30);
+            candles5s = real5s.length >= 60 ? real5s : deriveSubMinuteFrom1mCandles(candles1m, 5, pair, 600);
+            const derived30s = deriveSubMinuteFrom1mCandles(candles1m, 30, pair, 400);
+            const cutoff30 = real30s[0]?.time ?? Infinity;
+            candles30s = real30s.length > 0 ? [...derived30s.filter((b) => b.time < cutoff30), ...real30s].slice(-400) : derived30s;
+          } catch {
+            candles30s = deriveSubMinuteFrom1mCandles(candles1m, 30, pair, 400);
+            candles5s = timeframe === '5s' ? deriveSubMinuteFrom1mCandles(candles1m, 5, pair, 600) : [];
+          }
+        } else {
+          candles30s = deriveSubMinuteFrom1mCandles(candles1m, 30, pair, 400);
+          candles5s = timeframe === '5s' ? deriveSubMinuteFrom1mCandles(candles1m, 5, pair, 600) : [];
+        }
+      }
 
       const signal = analyzeMarketSignal({
         pair,

@@ -1,5 +1,6 @@
 import { Candle, FeedSource, PairDefinition, Timeframe } from '../types/trading';
 import { TRADING_PAIRS } from '../engine/constants';
+import { aggregateCandles } from '../engine/indicators';
 import { deriveSubMinuteFrom1mCandles } from './demoFeed';
 
 export interface PairFeedResponse {
@@ -20,6 +21,45 @@ export async function fetchCandlesForPair(options: {
 
   if (pair.assetClass === 'CRYPTO' && pair.binanceSymbol) {
     try {
+      // Use real 1s market candles from Binance for 5s and 30s turbo timeframes
+      if (timeframe === '5s' || timeframe === '30s') {
+        try {
+          const res1s = await fetch(
+            `/api/crypto/candles?symbol=${encodeURIComponent(pair.binanceSymbol)}&interval=1s&limit=1000`
+          );
+          if (res1s.ok) {
+            const d1s = (await res1s.json()) as { candles?: Candle[] };
+            if (Array.isArray(d1s.candles) && d1s.candles.length >= 120) {
+              if (timeframe === '5s') {
+                const real5s = aggregateCandles(d1s.candles, 5);
+                if (real5s.length >= 60) {
+                  return { candles: real5s.slice(-limit), source: 'BINANCE_REST' };
+                }
+              } else {
+                const real30s = aggregateCandles(d1s.candles, 30);
+                if (real30s.length >= 20) {
+                  const res1m = await fetch(
+                    `/api/crypto/candles?symbol=${encodeURIComponent(pair.binanceSymbol)}&interval=1m&limit=240`
+                  );
+                  if (res1m.ok) {
+                    const d1m = (await res1m.json()) as { candles?: Candle[] };
+                    if (Array.isArray(d1m.candles) && d1m.candles.length > 0) {
+                      const base30 = deriveSubMinuteFrom1mCandles(d1m.candles, 30, pair, limit);
+                      const realStart = real30s[0].time;
+                      const merged = [...base30.filter((b) => b.time < realStart), ...real30s].slice(-limit);
+                      return { candles: merged, source: 'BINANCE_REST' };
+                    }
+                  }
+                  return { candles: real30s.slice(-limit), source: 'BINANCE_REST' };
+                }
+              }
+            }
+          }
+        } catch {
+          // Fall back cleanly to 1m -> sub-minute derivation below
+        }
+      }
+
       const res = await fetch(
         `/api/crypto/candles?symbol=${encodeURIComponent(pair.binanceSymbol)}&interval=${upstreamTf}&limit=${limit}`
       );

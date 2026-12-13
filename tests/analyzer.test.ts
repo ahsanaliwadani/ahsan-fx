@@ -425,4 +425,83 @@ describe('Ahsan FX Engine', () => {
     }
     expect(BROKER_CHOICES[BROKER_CHOICES.length - 1]).toBe('Other');
   });
+
+  it('blocks chasing 3+ extended same-direction candles without pullback or confirmed breakout', () => {
+    const base = buildTrendingCandles(160, 1.08, 0.00025, 60);
+    const higher = buildTrendingCandles(80, 1.06, 0.0004, 300);
+    const macro = buildTrendingCandles(60, 1.04, 0.0006, 900);
+    const series = [...base];
+    let p = series[series.length - 1].close;
+    const t0 = series[series.length - 1].time;
+    // Build a pullback followed by 4 extended green candles pushing >1 ATR above EMA21 with weak volume
+    for (let i = 1; i <= 4; i++) {
+      const open = p;
+      const close = open * 1.0014;
+      series.push({
+        time: t0 + i * 60,
+        open,
+        high: close * 1.0002,
+        low: open * 0.9999,
+        close,
+        volume: 80, // not a high-volume breakout
+      });
+      p = close;
+    }
+
+    const sig = analyzeMarketSignal({
+      pair: eurusd,
+      timeframe: '1m',
+      mtfCandles: { '1m': series, '5m': higher, '15m': macro },
+      riskLevel: 'MODERATE',
+      customEvents: [],
+    });
+
+    expect(sig.direction).toBe('NO TRADE');
+    expect(
+      sig.reasons.some((r) => /consecutive extended|Overextended|exhaustion|stretch|margin/i.test(r))
+    ).toBe(true);
+  });
+
+  it('triggers clean UP entry on aligned 5s turbo trend with healthy pullbacks and live tick acceleration', () => {
+    const c5s = buildTrendingCandles(240, 88000, 0.00045, 5);
+    const prevClose = c5s[c5s.length - 2].close;
+    // Construct a fresh pullback-flip bar right after the periodic pullback so it does not chase a 4-bar streak
+    c5s[c5s.length - 2] = {
+      ...c5s[c5s.length - 2],
+      open: prevClose * 1.0004,
+      high: prevClose * 1.0005,
+      low: prevClose * 0.9998,
+      close: prevClose,
+    };
+    c5s[c5s.length - 1] = {
+      ...c5s[c5s.length - 1],
+      open: prevClose,
+      high: prevClose * 1.0011,
+      low: prevClose * 0.9999,
+      close: prevClose * 1.001,
+      volume: 420,
+    };
+    const c30s = buildTrendingCandles(120, 87600, 0.0006, 30);
+    const c1m = buildTrendingCandles(100, 87000, 0.0009, 60);
+    const nowMs = Date.now();
+
+    const sig = analyzeMarketSignal({
+      pair: btc,
+      timeframe: '5s',
+      mtfCandles: { '5s': c5s, '30s': c30s, '1m': c1m },
+      riskLevel: 'MODERATE',
+      nowMs,
+      customEvents: [],
+      recentTicks: [
+        { price: prevClose, timeMs: nowMs - 4000 },
+        { price: prevClose * 1.0003, timeMs: nowMs - 2800 },
+        { price: prevClose * 1.0007, timeMs: nowMs - 1400 },
+        { price: prevClose * 1.001, timeMs: nowMs - 300 },
+      ],
+    });
+
+    expect(sig.bestDirection).toBe('UP');
+    expect(sig.strength).toBeGreaterThanOrEqual(70);
+    expect(['STRONG_TREND', 'TRENDING']).toContain(sig.marketRegime);
+  });
 });

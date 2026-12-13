@@ -240,10 +240,16 @@ export const useAnalyzerStore = create<AnalyzerState>()(
       startBotAnalysis: () => {
         clearBotAnalysisTimers();
         const targetPairId = get().selectedPairId;
+        const startedAtMs = Date.now();
+        const initialExpiry = get().settings.expiry;
+        const isTurboExpiry = initialExpiry === '5s' || initialExpiry === '30s';
+        const maxScanMs = isTurboExpiry ? 12_000 : 20_000;
+        const pollMs = 450;
+
         set({
           engineRunning: true,
           botPhase: 'ANALYZING',
-          analysisProgress: 18,
+          analysisProgress: 14,
           activeBotTradeSignal: null,
           activeExpiryWindow: null,
           lastCompletedTrade: null,
@@ -251,9 +257,11 @@ export const useAnalyzerStore = create<AnalyzerState>()(
         });
 
         const targetPair = getPairById(targetPairId);
+        const freshThresholdMs =
+          targetPair.assetClass === 'CRYPTO' && isTurboExpiry ? 8_000 : 30_000;
         const hasFreshCandles =
           Boolean(get().candlesByPair[targetPairId]?.['1m']?.length) &&
-          Date.now() - (lastLoadedAtByPair[targetPairId] ?? 0) < 30_000;
+          startedAtMs - (lastLoadedAtByPair[targetPairId] ?? 0) < freshThresholdMs;
         if (!hasFreshCandles) {
           void get().loadPairData(targetPairId);
         } else if (targetPair.assetClass === 'FOREX') {
@@ -261,39 +269,48 @@ export const useAnalyzerStore = create<AnalyzerState>()(
         }
         get().recomputeAllSignals();
 
-        botAnalysisTimers.push(
-          setTimeout(() => {
-            if (!get().engineRunning) return;
-            get().recomputeAllSignals();
-            set({ analysisProgress: 52 });
-          }, 420),
-          setTimeout(() => {
-            if (!get().engineRunning) return;
-            get().recomputeAllSignals();
-            set({ analysisProgress: 84 });
-          }, 840),
-          setTimeout(() => {
-            if (!get().engineRunning) return;
-            get().recomputeAllSignals();
+        let lastBackgroundRefreshMs = startedAtMs;
 
-            const {
-              selectedPairId,
-              candlesByPair,
-              feedErrorByPair,
-              livePriceByPair,
-              liveTicksByPair,
-              timeframe,
-              settings,
-              journal,
-              signalHistory,
-            } = get();
+        const evaluateScanTick = () => {
+          const state = get();
+          if (!state.engineRunning || state.botPhase !== 'ANALYZING') return;
 
-            const pair = getPairById(selectedPairId);
-            const mtf = candlesByPair[selectedPairId];
-            const hasCandles = Boolean(mtf?.['1m'] && mtf['1m'].length > 0);
-            const hasNetworkError = Boolean(feedErrorByPair[selectedPairId]) && !hasCandles;
+          const nowMs = Date.now();
+          const elapsedMs = nowMs - startedAtMs;
+          const isFinalCheck = elapsedMs >= maxScanMs;
 
-            if (hasNetworkError || !hasCandles) {
+          // Periodically refresh Forex ticker or Crypto 1s bars during active sniper scan
+          if (nowMs - lastBackgroundRefreshMs >= (targetPair.assetClass === 'FOREX' ? 2200 : 5000)) {
+            lastBackgroundRefreshMs = nowMs;
+            if (targetPair.assetClass === 'FOREX') {
+              void get().pollSelectedLiveFeed();
+            } else if (isTurboExpiry) {
+              void get().loadPairData(state.selectedPairId);
+            }
+          }
+
+          get().recomputeAllSignals();
+
+          const {
+            selectedPairId,
+            candlesByPair,
+            feedErrorByPair,
+            livePriceByPair,
+            liveTicksByPair,
+            timeframe,
+            settings,
+            journal,
+            signalHistory,
+          } = get();
+
+          const pair = getPairById(selectedPairId);
+          const mtf = candlesByPair[selectedPairId];
+          const hasCandles = Boolean(mtf?.['1m'] && mtf['1m'].length > 0);
+          const hasNetworkError = Boolean(feedErrorByPair[selectedPairId]) && !hasCandles;
+
+          if (!hasCandles) {
+            if (hasNetworkError || isFinalCheck) {
+              clearBotAnalysisTimers();
               set({
                 engineRunning: false,
                 botPhase: 'IDLE',
@@ -303,110 +320,148 @@ export const useAnalyzerStore = create<AnalyzerState>()(
               });
               return;
             }
+            set({ analysisProgress: Math.min(36, Math.round(14 + (elapsedMs / maxScanMs) * 76)) });
+            botAnalysisTimers.push(setTimeout(evaluateScanTick, pollMs));
+            return;
+          }
 
-            const chosenExpiry = settings.expiry;
-            const evalTf = expiryToAnalysisTimeframe(chosenExpiry, timeframe);
-            const recentMtf = {
-              '5s': mtf?.['5s']?.slice(-720),
-              '30s': mtf?.['30s']?.slice(-360),
-              '1m': mtf?.['1m']?.slice(-280) ?? [],
-              '5m': mtf?.['5m']?.slice(-280) ?? [],
-              '15m': mtf?.['15m']?.slice(-280) ?? [],
-            };
+          const chosenExpiry = settings.expiry;
+          const evalTf = expiryToAnalysisTimeframe(chosenExpiry, timeframe);
+          const recentMtf = {
+            '5s': mtf?.['5s']?.slice(-720),
+            '30s': mtf?.['30s']?.slice(-360),
+            '1m': mtf?.['1m']?.slice(-280) ?? [],
+            '5m': mtf?.['5m']?.slice(-280) ?? [],
+            '15m': mtf?.['15m']?.slice(-280) ?? [],
+          };
 
-            const nowMs = Date.now();
-            const sig = analyzeMarketSignal({
-              pair,
-              timeframe: evalTf,
-              mtfCandles: recentMtf,
-              riskLevel: settings.riskLevel,
-              params: settings.indicatorParams,
-              nowMs,
-              recentTicks: liveTicksByPair[selectedPairId] ?? [],
-            });
+          const sig = analyzeMarketSignal({
+            pair,
+            timeframe: evalTf,
+            mtfCandles: recentMtf,
+            riskLevel: settings.riskLevel,
+            params: settings.indicatorParams,
+            nowMs,
+            recentTicks: liveTicksByPair[selectedPairId] ?? [],
+          });
 
-            const today = getTodayDateKey();
-            const todayTrades = journal.filter((t) => t.dateKey === today);
-            const todayPnl = todayTrades.reduce((sum, t) => sum + t.pnl, 0);
-            const maxLossAmt = (settings.risk.accountBalance * settings.risk.dailyLossLimitPct) / 100;
-            const locked =
-              todayTrades.length >= settings.risk.maxTradesPerDay || todayPnl <= -Math.abs(maxLossAmt);
+          const today = getTodayDateKey();
+          const todayTrades = journal.filter((t) => t.dateKey === today);
+          const todayPnl = todayTrades.reduce((sum, t) => sum + t.pnl, 0);
+          const maxLossAmt = (settings.risk.accountBalance * settings.risk.dailyLossLimitPct) / 100;
+          const locked =
+            todayTrades.length >= settings.risk.maxTradesPerDay || todayPnl <= -Math.abs(maxLossAmt);
 
-            if (!locked) {
-              const tradeDir: 'UP' | 'DOWN' =
-                sig.direction === 'NO TRADE' ? sig.bestDirection : sig.direction;
-              const liveSpot = livePriceByPair[selectedPairId] ?? sig.entryPrice;
-              const resolvedSignal: SignalAnalysis = {
-                ...sig,
-                direction: tradeDir,
-                entryPrice: liveSpot,
-                reasons:
-                  sig.direction === 'NO TRADE'
-                    ? [
-                        `Best multi-timeframe & tick bias: ${tradeDir} (Agreement ${sig.strength}/100).`,
-                        ...sig.reasons.slice(0, 2),
-                      ]
-                    : sig.reasons,
-              };
-
-              const signalId = `${nowMs}-${Math.random().toString(36).slice(2, 6)}`;
-              const endsAtMs = nowMs + expiryOptionToSeconds(chosenExpiry) * 1000;
-
-              const newEntry: SignalHistoryEntry = {
-                id: signalId,
-                timestamp: nowMs,
-                pairId: resolvedSignal.pairId,
-                symbol: resolvedSignal.symbol,
-                timeframe: evalTf,
-                marketMode: settings.marketMode,
-                broker: settings.broker,
-                direction: tradeDir,
-                strength: resolvedSignal.strength,
-                expiry: chosenExpiry,
-                entryPrice: liveSpot,
-                outcome: 'PENDING',
-              };
-
-              if (settings.soundAlerts) {
-                playSignalChime(tradeDir);
-              }
-              if (settings.browserAlerts) {
-                sendBrowserSignalNotification({
-                  symbol: resolvedSignal.symbol,
-                  direction: tradeDir,
-                  strength: resolvedSignal.strength,
-                  expiry: chosenExpiry,
-                  entryPrice: liveSpot.toFixed(pair.digits),
-                });
-              }
-
-              set({
-                botPhase: 'RESULT',
-                analysisProgress: 100,
-                activeBotTradeSignal: resolvedSignal,
-                activeExpiryWindow: {
-                  signalId,
-                  pairId: selectedPairId,
-                  symbol: resolvedSignal.symbol,
-                  direction: tradeDir,
-                  expiry: chosenExpiry,
-                  startedAtMs: nowMs,
-                  endsAtMs,
-                  entryPrice: liveSpot,
-                },
-                signalHistory: [newEntry, ...signalHistory].slice(0, 50),
-              });
-              return;
-            }
-
+          if (locked) {
+            clearBotAnalysisTimers();
             set({
               botPhase: 'RESULT',
               analysisProgress: 100,
               activeBotTradeSignal: sig,
               activeExpiryWindow: null,
             });
-          }, 1250)
-        );
+            return;
+          }
+
+          const aggressiveHighConvictionOverride =
+            isFinalCheck &&
+            sig.direction === 'NO TRADE' &&
+            settings.riskLevel === 'AGGRESSIVE' &&
+            (sig.convictionMargin ?? 0) >= 24 &&
+            sig.marketRegime !== 'CHOPPY' &&
+            !sig.falseBreakoutFiltered &&
+            sig.strength >= 58;
+
+          const readyToEnter =
+            elapsedMs >= 680 &&
+            (sig.direction !== 'NO TRADE' || aggressiveHighConvictionOverride);
+
+          if (readyToEnter) {
+            clearBotAnalysisTimers();
+            const tradeDir: 'UP' | 'DOWN' =
+              sig.direction === 'NO TRADE' ? sig.bestDirection : sig.direction;
+            const liveSpot = livePriceByPair[selectedPairId] ?? sig.entryPrice;
+            const resolvedSignal: SignalAnalysis = {
+              ...sig,
+              direction: tradeDir,
+              entryPrice: liveSpot,
+              reasons:
+                sig.direction === 'NO TRADE'
+                  ? [
+                      `Aggressive edge scan lock: ${tradeDir} (Margin +${sig.convictionMargin ?? 0}, Str ${sig.strength}/100).`,
+                      ...sig.reasons.slice(0, 2),
+                    ]
+                  : sig.reasons,
+            };
+
+            const signalId = `${nowMs}-${Math.random().toString(36).slice(2, 6)}`;
+            const endsAtMs = nowMs + expiryOptionToSeconds(chosenExpiry) * 1000;
+
+            const newEntry: SignalHistoryEntry = {
+              id: signalId,
+              timestamp: nowMs,
+              pairId: resolvedSignal.pairId,
+              symbol: resolvedSignal.symbol,
+              timeframe: evalTf,
+              marketMode: settings.marketMode,
+              broker: settings.broker,
+              direction: tradeDir,
+              strength: resolvedSignal.strength,
+              expiry: chosenExpiry,
+              entryPrice: liveSpot,
+              outcome: 'PENDING',
+            };
+
+            if (settings.soundAlerts) {
+              playSignalChime(tradeDir);
+            }
+            if (settings.browserAlerts) {
+              sendBrowserSignalNotification({
+                symbol: resolvedSignal.symbol,
+                direction: tradeDir,
+                strength: resolvedSignal.strength,
+                expiry: chosenExpiry,
+                entryPrice: liveSpot.toFixed(pair.digits),
+              });
+            }
+
+            set({
+              botPhase: 'RESULT',
+              analysisProgress: 100,
+              activeBotTradeSignal: resolvedSignal,
+              activeExpiryWindow: {
+                signalId,
+                pairId: selectedPairId,
+                symbol: resolvedSignal.symbol,
+                direction: tradeDir,
+                expiry: chosenExpiry,
+                startedAtMs: nowMs,
+                endsAtMs,
+                entryPrice: liveSpot,
+              },
+              signalHistory: [newEntry, ...signalHistory].slice(0, 50),
+            });
+            return;
+          }
+
+          if (isFinalCheck) {
+            clearBotAnalysisTimers();
+            set({
+              botPhase: 'RESULT',
+              analysisProgress: 100,
+              activeBotTradeSignal: sig,
+              activeExpiryWindow: null,
+            });
+            return;
+          }
+
+          set({
+            analysisProgress: Math.min(94, Math.round(14 + (elapsedMs / maxScanMs) * 80)),
+          });
+          botAnalysisTimers.push(setTimeout(evaluateScanTick, pollMs));
+        };
+
+        botAnalysisTimers.push(setTimeout(evaluateScanTick, 420));
       },
 
       stopBot: () => {
@@ -625,6 +680,14 @@ export const useAnalyzerStore = create<AnalyzerState>()(
 
         let candles5m: Candle[] = [];
         let candles15m: Candle[] = [];
+        let real5sTail: Candle[] = [];
+        const needRealSubMinute =
+          pair.assetClass === 'CRYPTO' &&
+          (pairId === get().selectedPairId ||
+            get().timeframe === '5s' ||
+            get().timeframe === '30s' ||
+            get().settings.expiry === '5s' ||
+            get().settings.expiry === '30s');
 
         // Background Forex pairs derive 5m/15m from 1m locally so server & upstream rate limits stay low;
         // selected pair fetches 5m/15m (hitting server pre-populated cache for 0ms response).
@@ -632,21 +695,44 @@ export const useAnalyzerStore = create<AnalyzerState>()(
           candles5m = aggregateCandles(r1m.candles, 300);
           candles15m = aggregateCandles(r1m.candles, 900);
         } else {
-          const [r5m, r15m] = await Promise.all([
+          const [r5m, r15m, r5s] = await Promise.all([
             fetchCandlesForPair({ pair, timeframe: '5m', limit: 1000 }),
             fetchCandlesForPair({ pair, timeframe: '15m', limit: 1000 }),
+            needRealSubMinute
+              ? fetchCandlesForPair({ pair, timeframe: '5s', limit: 240 })
+              : Promise.resolve({ candles: [], source: r1m.source }),
           ]);
           candles5m = r5m.candles.length > 0 ? r5m.candles : aggregateCandles(r1m.candles, 300);
           candles15m = r15m.candles.length > 0 ? r15m.candles : aggregateCandles(r1m.candles, 900);
+          if (r5s.candles.length >= 60) {
+            real5sTail = r5s.candles;
+          }
         }
 
         lastLoadedAtByPair[pairId] = Date.now();
         tickerFailStreakByPair[pairId] = 0;
 
-        const derived5s = deriveSubMinuteFrom1mCandles(r1m.candles, 5, pair, 1000);
-        const derived30s = deriveSubMinuteFrom1mCandles(r1m.candles, 30, pair, 1000);
+        const baseDerived5s = deriveSubMinuteFrom1mCandles(r1m.candles, 5, pair, 1000);
+        const derived5s =
+          real5sTail.length >= 60
+            ? [
+                ...baseDerived5s.filter((b) => b.time < real5sTail[0].time),
+                ...real5sTail,
+              ].slice(-1000)
+            : baseDerived5s;
+
+        const baseDerived30s = deriveSubMinuteFrom1mCandles(r1m.candles, 30, pair, 1000);
+        const real30sTail = real5sTail.length >= 60 ? aggregateCandles(real5sTail, 30) : [];
+        const derived30s =
+          real30sTail.length >= 10
+            ? [
+                ...baseDerived30s.filter((b) => b.time < real30sTail[0].time),
+                ...real30sTail,
+              ].slice(-1000)
+            : baseDerived30s;
+
         const latest1mStart = r1m.candles[r1m.candles.length - 1].time;
-        const preserveCutoff = latest1mStart - 120;
+        const preserveCutoff = real5sTail.length >= 60 ? real5sTail[real5sTail.length - 1].time - 5 : latest1mStart - 120;
 
         const mergeLiveSubBars = (derived: Candle[], existing?: Candle[]) => {
           if (!existing || existing.length === 0) return derived;

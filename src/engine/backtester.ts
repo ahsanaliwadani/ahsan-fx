@@ -15,7 +15,7 @@ import { aggregateCandles } from './indicators';
 function getExpiryBars(timeframe: Timeframe): number {
   if (timeframe === '5s') return 1;
   if (timeframe === '30s') return 1;
-  if (timeframe === '1m') return 2;
+  if (timeframe === '1m') return 1;
   if (timeframe === '5m') return 1;
   return 1;
 }
