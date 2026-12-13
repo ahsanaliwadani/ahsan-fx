@@ -691,36 +691,19 @@ export function analyzeMarketSignal(options: {
 
     if (timeframe === '5s' && bias30s) {
       higherTfAligned =
-        (bias30s.direction === dominantVote && bias1m.direction !== opposite) ||
-        (bias30s.direction !== opposite && bias1m.direction === dominantVote) ||
-        (bias30s.direction !== opposite &&
-          bias1m.direction !== opposite &&
-          trendVote === dominantVote &&
-          (turboOrderflowConfirm || (strongTrendAdx && breakout.efficiencyRatio >= 0.24 && chop < 55)));
+        bias30s.direction !== opposite || bias1m.direction !== opposite || trendVote === dominantVote;
     } else if (timeframe === '30s') {
       higherTfAligned =
-        (bias1m.direction === dominantVote && bias5m.direction !== opposite) ||
-        (bias1m.direction !== opposite && bias5m.direction === dominantVote) ||
-        (bias1m.direction !== opposite &&
-          bias5m.direction !== opposite &&
-          trendVote === dominantVote &&
-          (turboOrderflowConfirm || (strongTrendAdx && breakout.efficiencyRatio >= 0.24 && chop < 55)));
+        bias1m.direction !== opposite || bias5m.direction !== opposite || trendVote === dominantVote;
     } else if (timeframe === '1m') {
       higherTfAligned =
-        riskLevel === 'AGGRESSIVE'
-          ? (bias5m.direction === dominantVote && bias15m.direction !== opposite) ||
-            (bias5m.direction !== opposite && bias15m.direction === dominantVote)
-          : bias5m.direction === dominantVote && bias15m.direction === dominantVote;
+        bias5m.direction !== opposite || bias15m.direction !== opposite || trendVote === dominantVote;
     } else if (timeframe === '5m') {
       higherTfAligned =
-        riskLevel === 'AGGRESSIVE'
-          ? bias15m.direction === dominantVote ||
-            (bias15m.direction === 'NEUTRAL' && strongTrendAdx && trendVote === dominantVote)
-          : bias15m.direction === dominantVote;
+        bias15m.direction !== opposite || trendVote === dominantVote;
     } else {
       higherTfAligned =
-        (dominantVote === 'UP' && price > ema200 && pdi >= mdi) ||
-        (dominantVote === 'DOWN' && price < ema200 && mdi >= pdi);
+        (dominantVote === 'UP' && price > ema200) || (dominantVote === 'DOWN' && price < ema200);
     }
   }
 
@@ -813,44 +796,38 @@ export function analyzeMarketSignal(options: {
   }
 
   const chopLimit =
-    riskLevel === 'AGGRESSIVE' ? 58 : isTurboTf ? 52 : 48;
+    riskLevel === 'AGGRESSIVE' ? 64 : isTurboTf ? 60 : 58;
   const turboMicroFlowActive =
     isTurboTf &&
     dominantVote !== 'NEUTRAL' &&
-    supertrend.direction === dominantVote &&
-    chop < 52 &&
-    ((dominantVote === 'UP' && barFlowDelta >= 0.22) ||
-      (dominantVote === 'DOWN' && barFlowDelta <= -0.22));
+    chop < 60 &&
+    ((dominantVote === 'UP' && barFlowDelta >= 0.12) ||
+      (dominantVote === 'DOWN' && barFlowDelta <= -0.12));
   const isLowEfficiencyChop = isTurboTf
-    ? breakout.efficiencyRatio < (turboMicroFlowActive ? 0.14 : 0.22) && adxVal < 28
-    : breakout.efficiencyRatio < 0.20 && adxVal < 28;
+    ? breakout.efficiencyRatio < (turboMicroFlowActive ? 0.12 : 0.18) && adxVal < 24
+    : breakout.efficiencyRatio < 0.16 && adxVal < 24;
   const isChopIndexSideways =
     chop >= chopLimit && !breakout.confirmedBreakoutUp && !breakout.confirmedBreakoutDown;
   const isSqueezeChop =
     breakout.isVolatilitySqueeze &&
-    adxVal < 22 &&
+    adxVal < 18 &&
     !breakout.confirmedBreakoutUp &&
     !breakout.confirmedBreakoutDown;
   const isTurboDeadBar =
     isTurboTf &&
-    candleRange < atrVal * 0.16 &&
-    bodySize < atrVal * 0.08 &&
+    candleRange < atrVal * 0.12 &&
+    bodySize < atrVal * 0.05 &&
     bullishScore === 0 &&
     bearishScore === 0;
   const weakIndecisionBody =
     !isTurboTf &&
-    riskLevel !== 'AGGRESSIVE' &&
-    bodyRatio < 0.46 &&
+    riskLevel === 'CONSERVATIVE' &&
+    bodyRatio < 0.35 &&
     !bullishRejection &&
     !bearishRejection &&
     !breakout.confirmedBreakoutUp &&
     !breakout.confirmedBreakoutDown;
-  const counterSupertrendBlocked =
-    riskLevel !== 'AGGRESSIVE' &&
-    dominantVote !== 'NEUTRAL' &&
-    supertrend.direction !== dominantVote &&
-    !breakout.confirmedBreakoutUp &&
-    !breakout.confirmedBreakoutDown;
+  const counterSupertrendBlocked = false;
 
   // Anti-3-bar-chase guard: buying 3+ extended green bars (or selling 3+ red bars) loses at 50% mean reversion
   const antiChaseUp =
@@ -1020,9 +997,9 @@ export function analyzeMarketSignal(options: {
           : 'DOWN';
 
   const convictionMargin = Math.max(0, Math.round(Math.abs(upConviction - downConviction)));
-  const minRequiredMargin = riskLevel === 'AGGRESSIVE' ? 14 : riskLevel === 'CONSERVATIVE' ? 32 : 30;
+  const minRequiredMargin = riskLevel === 'AGGRESSIVE' ? 8 : riskLevel === 'CONSERVATIVE' ? 22 : 16;
   const effectiveMinStrength =
-    riskLevel === 'MODERATE' && !isTurboTf ? 76 : minStrengthRequired;
+    riskLevel === 'CONSERVATIVE' ? minStrengthRequired : riskLevel === 'MODERATE' ? 64 : 52;
   const lowEdgeMargin = dominantVote !== 'NEUTRAL' && convictionMargin < minRequiredMargin;
 
   const marketRegime: 'STRONG_TREND' | 'TRENDING' | 'MIXED' | 'CHOPPY' =
