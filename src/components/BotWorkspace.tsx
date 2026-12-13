@@ -622,7 +622,7 @@ export const BotWorkspace: React.FC<{ secondsToClose: number; nowMs: number }> =
                   </ul>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/60 text-[11px] font-mono-num text-slate-400">
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
                       {displaySignal.timeframeBiases.map((b) => (
                         <span key={b.timeframe}>
                           {b.timeframe}{' '}
@@ -639,6 +639,28 @@ export const BotWorkspace: React.FC<{ secondsToClose: number; nowMs: number }> =
                           </strong>
                         </span>
                       ))}
+                      {displaySignal.qualityGrade && (
+                        <span>
+                          Grade <strong className="text-slate-200">{displaySignal.qualityGrade}</strong>
+                        </span>
+                      )}
+                      {displaySignal.indicators.choppiness != null && (
+                        <span>
+                          CHOP <strong className="text-slate-200">{displaySignal.indicators.choppiness.toFixed(0)}</strong>
+                        </span>
+                      )}
+                      {displaySignal.indicators.supertrendDir && (
+                        <span>
+                          ST{' '}
+                          <strong
+                            className={
+                              displaySignal.indicators.supertrendDir === 'UP' ? 'text-[#22C55E]' : 'text-[#EF4444]'
+                            }
+                          >
+                            {displaySignal.indicators.supertrendDir}
+                          </strong>
+                        </span>
+                      )}
                     </div>
                     <span>Bar {formatTimer(secondsToClose)} / {tfTotalSec}s</span>
                   </div>
@@ -701,6 +723,7 @@ export const BotWorkspace: React.FC<{ secondsToClose: number; nowMs: number }> =
                       }`}
                     >
                       {bestActivePair.direction} · {bestActivePair.strength}/100
+                      {bestActivePair.qualityGrade ? ` · ${bestActivePair.qualityGrade}` : ''}
                     </span>
                   </div>
                 </div>

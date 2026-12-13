@@ -162,14 +162,24 @@ describe('Express API Routes', () => {
     expect(Array.isArray(snap.json.pairs)).toBe(true);
     expect(snap.json.pairs.length).toBeGreaterThanOrEqual(4);
     expect(typeof snap.json.summary?.totalTracked).toBe('number');
+    expect(typeof snap.json.summary?.avgAdx).toBe('number');
+    expect(typeof snap.json.summary?.avgChoppiness).toBe('number');
     expect(typeof snap.json.pairs[0].adx).toBe('number');
+    expect(typeof snap.json.pairs[0].choppiness).toBe('number');
+    expect(['UP', 'DOWN']).toContain(snap.json.pairs[0].supertrendDir);
+    expect(['A+', 'A', 'B', 'C']).toContain(snap.json.pairs[0].qualityGrade);
     expect(typeof snap.json.pairs[0].strength).toBe('number');
 
-    const pairSig = await callApp('/api/analytics/signal?pairId=AUDUSD&timeframe=1m&risk=MODERATE');
+    const pairSig = await callApp('/api/analytics/signal?pairId=AUDUSD&timeframe=5s&risk=MODERATE');
     expect(pairSig.status).toBe(200);
     expect(pairSig.json.ok).toBe(true);
     expect(pairSig.json.signal.symbol).toBe('AUD/USD');
+    expect(pairSig.json.signal.timeframe).toBe('5s');
     expect(['UP', 'DOWN', 'NO TRADE']).toContain(pairSig.json.signal.direction);
+    expect(['A+', 'A', 'B', 'C']).toContain(pairSig.json.signal.qualityGrade);
+    expect(['STRONG_TREND', 'TRENDING', 'MIXED', 'CHOPPY']).toContain(pairSig.json.signal.marketRegime);
+    expect(typeof pairSig.json.signal.convictionMargin).toBe('number');
     expect(typeof pairSig.json.signal.efficiencyRatio).toBe('number');
+    expect(typeof pairSig.json.backtestHealth?.breakEvenWinRate).toBe('number');
   }, 30000);
 });

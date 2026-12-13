@@ -8,8 +8,23 @@ export type BrokerChoice =
   | 'Binomo'
   | 'Exnova'
   | 'Deriv'
+  | 'ExpertOption'
+  | 'Binarium'
+  | 'RaceOption'
+  | 'IQCent'
+  | 'CloseOption'
+  | 'Nadex'
+  | 'Finmax'
+  | 'Spectre.ai'
+  | 'BinaryCent'
+  | 'VideForex'
   | 'Bubinga'
   | 'Alpari'
+  | 'Exness'
+  | 'FBS'
+  | 'InstaForex'
+  | 'FP Markets'
+  | 'Pepperstone'
   | 'Other';
 export type ExpiryOption = '5s' | '30s' | '1m' | '2m' | '3m' | '5m';
 export type RiskPreset = 'CONSERVATIVE' | 'MODERATE' | 'AGGRESSIVE';
@@ -107,6 +122,8 @@ export interface IndicatorSnapshot {
   vwap?: number | null;
   efficiencyRatio?: number | null;
   volumeRatio?: number | null;
+  choppiness?: number | null;
+  supertrendDir?: 'UP' | 'DOWN' | null;
 }
 
 export interface NewsWarning {
@@ -142,6 +159,10 @@ export interface SignalAnalysis {
   breakoutQuality?: 'CONFIRMED' | 'FALSE_TRAP' | 'NONE';
   efficiencyRatio?: number;
   tickEfficiency?: number;
+  qualityGrade?: 'A+' | 'A' | 'B' | 'C';
+  convictionMargin?: number;
+  marketRegime?: 'STRONG_TREND' | 'TRENDING' | 'MIXED' | 'CHOPPY';
+  sessionTag?: 'LDN_NY_OVERLAP' | 'LONDON' | 'NEW_YORK' | 'ASIAN' | 'CRYPTO_24_7';
   evaluatedAt: number;
 }
 
@@ -193,6 +214,8 @@ export interface PairRanking {
   reasons: string[];
   recommendedBacktest: boolean;
   backtestWinRate: number | null;
+  qualityGrade?: 'A+' | 'A' | 'B' | 'C';
+  regime?: 'STRONG_TREND' | 'TRENDING' | 'MIXED' | 'CHOPPY';
 }
 
 export interface SignalHistoryEntry {

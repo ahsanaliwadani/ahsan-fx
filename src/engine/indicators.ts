@@ -177,33 +177,36 @@ export function snapshotAtIndex(
     return null;
   };
 
+  const finiteOrNull = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? v : null;
+
   const macdVal = getAt(series.macdSeries);
   const bbVal = getAt(series.bbSeries);
   const stochVal = getAt(series.stochSeries);
   const adxVal = getAt(series.adxSeries);
-  const atrVal = getAt(series.atrSeries);
+  const atrVal = finiteOrNull(getAt(series.atrSeries));
 
   return {
-    ema9: getAt(series.ema9Series),
-    ema21: getAt(series.ema21Series),
-    ema50: getAt(series.ema50Series),
-    ema200: getAt(series.ema200Series),
-    rsi: getAt(series.rsiSeries),
-    macdLine: macdVal?.MACD ?? null,
-    macdSignal: macdVal?.signal ?? null,
-    macdHistogram: macdVal?.histogram ?? null,
-    bbUpper: bbVal?.upper ?? null,
-    bbMiddle: bbVal?.middle ?? null,
-    bbLower: bbVal?.lower ?? null,
-    bbPercentB: bbVal?.pb ?? null,
-    stochK: stochVal?.k ?? null,
-    stochD: stochVal?.d ?? null,
+    ema9: finiteOrNull(getAt(series.ema9Series)),
+    ema21: finiteOrNull(getAt(series.ema21Series)),
+    ema50: finiteOrNull(getAt(series.ema50Series)),
+    ema200: finiteOrNull(getAt(series.ema200Series)),
+    rsi: finiteOrNull(getAt(series.rsiSeries)),
+    macdLine: finiteOrNull(macdVal?.MACD),
+    macdSignal: finiteOrNull(macdVal?.signal),
+    macdHistogram: finiteOrNull(macdVal?.histogram),
+    bbUpper: finiteOrNull(bbVal?.upper),
+    bbMiddle: finiteOrNull(bbVal?.middle),
+    bbLower: finiteOrNull(bbVal?.lower),
+    bbPercentB: finiteOrNull(bbVal?.pb),
+    stochK: finiteOrNull(stochVal?.k),
+    stochD: finiteOrNull(stochVal?.d),
     atr: atrVal,
     atrBaseline: atrVal,
-    adx: adxVal?.adx ?? null,
-    pdi: adxVal?.pdi ?? null,
-    mdi: adxVal?.mdi ?? null,
-    vwap: getAt(series.vwapSeries),
+    adx: finiteOrNull(adxVal?.adx),
+    pdi: finiteOrNull(adxVal?.pdi),
+    mdi: finiteOrNull(adxVal?.mdi),
+    vwap: finiteOrNull(getAt(series.vwapSeries)),
   };
 }
 
@@ -214,19 +217,24 @@ export function extractLatestIndicators(
   const s = computeIndicatorSeries(candles, params);
   const snap = snapshotAtIndex(s, candles.length - 1);
 
+  const finiteAtrHist = s.atrSeries.slice(-25, -1).filter((v) => typeof v === 'number' && Number.isFinite(v));
   const atrBaseline =
-    s.atrSeries.length >= 20
-      ? s.atrSeries.slice(-25, -1).reduce((acc, v) => acc + v, 0) / Math.max(1, s.atrSeries.slice(-25, -1).length)
+    finiteAtrHist.length >= 10
+      ? finiteAtrHist.reduce((acc, v) => acc + v, 0) / finiteAtrHist.length
       : snap.atr;
 
   const efficiencyRatio = computeEfficiencyRatio(s.candles, 10);
   const { ratio: volumeRatio } = computeVolumeRatio(s.candles, 20);
+  const choppiness = computeChoppinessIndex(s.candles, 14);
+  const supertrend = computeSupertrendBias(s.candles, 10, 2.5);
 
   return {
     ...snap,
     atrBaseline,
     efficiencyRatio: Number(efficiencyRatio.toFixed(3)),
     volumeRatio: Number(volumeRatio.toFixed(2)),
+    choppiness: Number(choppiness.toFixed(1)),
+    supertrendDir: supertrend.direction,
   };
 }
 
@@ -484,6 +492,131 @@ export function computeEfficiencyRatio(rawCandles: Candle[], period = 10): numbe
   }
   if (pathSum <= 0) return 0;
   return Math.max(0, Math.min(1, netMove / pathSum));
+}
+
+/**
+ * Choppiness Index (0..100, standard period 14):
+ * >= 61.8 indicates tight sideways consolidation / choppy whipsaw range.
+ * <= 48.0 (and especially <= 38.2) indicates clean directional trend expansion.
+ */
+export function computeChoppinessIndex(rawCandles: Candle[], period = 14): number {
+  const candles = validateAndCleanCandles(rawCandles);
+  if (candles.length < period + 2 || period < 2) return 50;
+
+  let trSum = 0;
+  let highestHigh = -Infinity;
+  let lowestLow = Infinity;
+  const startIdx = candles.length - period;
+
+  for (let i = startIdx; i < candles.length; i++) {
+    const curr = candles[i];
+    const prevClose = candles[i - 1].close;
+    const tr = Math.max(
+      curr.high - curr.low,
+      Math.abs(curr.high - prevClose),
+      Math.abs(curr.low - prevClose)
+    );
+    trSum += tr;
+    if (curr.high > highestHigh) highestHigh = curr.high;
+    if (curr.low < lowestLow) lowestLow = curr.low;
+  }
+
+  const range = highestHigh - lowestLow;
+  if (range <= 0 || trSum <= 0) return 100;
+  const raw = (100 * Math.log10(trSum / range)) / Math.log10(period);
+  if (!Number.isFinite(raw)) return 50;
+  return Math.max(0, Math.min(100, raw));
+}
+
+export interface SupertrendBias {
+  direction: 'UP' | 'DOWN';
+  flippedThisBar: boolean;
+  flippedRecently: boolean;
+  stopLevel: number;
+}
+
+/**
+ * Supertrend (ATR period 10, multiplier 2.5):
+ * Trailing volatility stop that prevents trading against established micro-trends
+ * and highlights fresh directional flips.
+ */
+export function computeSupertrendBias(
+  rawCandles: Candle[],
+  period = 10,
+  multiplier = 2.5
+): SupertrendBias {
+  const candles = validateAndCleanCandles(rawCandles);
+  if (candles.length < period + 3) {
+    const last = candles[candles.length - 1];
+    const first = candles[0];
+    const up = !last || !first || last.close >= first.open;
+    return {
+      direction: up ? 'UP' : 'DOWN',
+      flippedThisBar: false,
+      flippedRecently: false,
+      stopLevel: last?.close ?? 0,
+    };
+  }
+
+  const n = candles.length;
+  const trArr = new Array<number>(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    const c = candles[i];
+    const prevClose = candles[i - 1].close;
+    trArr[i] = Math.max(c.high - c.low, Math.abs(c.high - prevClose), Math.abs(c.low - prevClose));
+  }
+
+  const atrArr = new Array<number>(n).fill(0);
+  let seedSum = 0;
+  for (let i = 1; i <= period; i++) seedSum += trArr[i];
+  atrArr[period] = seedSum / period;
+  for (let i = period + 1; i < n; i++) {
+    atrArr[i] = (atrArr[i - 1] * (period - 1) + trArr[i]) / period;
+  }
+
+  let finalUpper = 0;
+  let finalLower = 0;
+  let dir: 'UP' | 'DOWN' = candles[period].close >= candles[period].open ? 'UP' : 'DOWN';
+  const dirHistory: Array<'UP' | 'DOWN'> = [];
+
+  for (let i = period; i < n; i++) {
+    const c = candles[i];
+    const prevClose = candles[i - 1].close;
+    const hl2 = (c.high + c.low) / 2;
+    const band = Math.max(1e-9, atrArr[i] * multiplier);
+    const basicUpper = hl2 + band;
+    const basicLower = hl2 - band;
+
+    if (i === period) {
+      finalUpper = basicUpper;
+      finalLower = basicLower;
+    } else {
+      finalUpper = basicUpper < finalUpper || prevClose > finalUpper ? basicUpper : finalUpper;
+      finalLower = basicLower > finalLower || prevClose < finalLower ? basicLower : finalLower;
+    }
+
+    if (dir === 'UP' && c.close < finalLower) {
+      dir = 'DOWN';
+    } else if (dir === 'DOWN' && c.close > finalUpper) {
+      dir = 'UP';
+    }
+    dirHistory.push(dir);
+  }
+
+  const len = dirHistory.length;
+  const latestDir = dirHistory[len - 1] ?? 'UP';
+  const flippedThisBar = len >= 2 && dirHistory[len - 1] !== dirHistory[len - 2];
+  const flippedRecently =
+    flippedThisBar ||
+    (len >= 3 && dirHistory[len - 1] !== dirHistory[len - 3]) ||
+    (len >= 4 && dirHistory[len - 1] !== dirHistory[len - 4]);
+
+  return {
+    direction: latestDir,
+    flippedThisBar,
+    flippedRecently,
+    stopLevel: latestDir === 'UP' ? finalLower : finalUpper,
+  };
 }
 
 export function computeVolumeRatio(

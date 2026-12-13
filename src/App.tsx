@@ -56,13 +56,15 @@ export function App() {
       }
     }, 500);
 
+    let pollTick = 0;
     const pollTimer = setInterval(() => {
+      pollTick += 1;
       const st = useAnalyzerStore.getState();
       const fastMode = Boolean(st.activeExpiryWindow) || st.settings.expiry === '5s' || st.settings.expiry === '30s';
-      if (fastMode || Math.floor(Date.now() / 1000) % 2 === 0) {
+      if (fastMode || pollTick % 4 === 0) {
         void pollSelectedLiveFeed();
       }
-    }, 1000);
+    }, 500);
 
     return () => {
       clearInterval(clockTimer);

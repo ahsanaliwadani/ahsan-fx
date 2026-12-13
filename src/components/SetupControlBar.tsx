@@ -12,6 +12,34 @@ const RISK_OPTIONS: Array<{ value: RiskPreset; label: string; sublabel: string }
   { value: 'AGGRESSIVE', label: 'Aggressive', sublabel: '60+ Fast Entries' },
 ];
 
+const BROKER_META: Record<BrokerChoice, { sublabel: string; keywords: string; group: string }> = {
+  Quotex: { sublabel: '5s–5m Digital · Up to 95%', keywords: 'qx turbo fast payout', group: 'Binary & Digital Options' },
+  'Pocket Option': { sublabel: '5s–5m · Social & Express', keywords: 'po social otc fast', group: 'Binary & Digital Options' },
+  'IQ Option': { sublabel: 'Multi-Asset Binary & Digital', keywords: 'iq digital fx stocks', group: 'Binary & Digital Options' },
+  'Olymp Trade': { sublabel: 'Fixed Time Trades (FTT)', keywords: 'ot ftt fixed time', group: 'Binary & Digital Options' },
+  Binomo: { sublabel: 'Turbo & High/Low Options', keywords: 'bn tournament turbo', group: 'Binary & Digital Options' },
+  Exnova: { sublabel: 'Binary & Digital Options', keywords: 'ex fast execution', group: 'Binary & Digital Options' },
+  Deriv: { sublabel: 'Multiply, Rise/Fall & Synthetic', keywords: 'dv binary com rise fall', group: 'Binary & Digital Options' },
+  ExpertOption: { sublabel: 'Short-Expiry Web & Mobile', keywords: 'eo fast mobile social', group: 'Binary & Digital Options' },
+  Binarium: { sublabel: '60s Turbo & Classic Options', keywords: 'br turbo classic', group: 'Binary & Digital Options' },
+  RaceOption: { sublabel: 'Turbo 60s · Crypto Funding', keywords: 'ro 60s turbo', group: 'Binary & Digital Options' },
+  IQCent: { sublabel: 'Cent Binary & Copy Trading', keywords: 'ic cent copy trade', group: 'Binary & Digital Options' },
+  CloseOption: { sublabel: 'Binary Options · Classic', keywords: 'co paypal classic', group: 'Binary & Digital Options' },
+  Nadex: { sublabel: 'US CFTC-Regulated Exchange', keywords: 'nx regulated us binary', group: 'Binary & Digital Options' },
+  Finmax: { sublabel: 'Multi-Expiry Binary & CFD', keywords: 'fm binary cfd', group: 'Binary & Digital Options' },
+  'Spectre.ai': { sublabel: 'No-Deposit DeFi Options', keywords: 'sp blockchain api', group: 'Binary & Digital Options' },
+  BinaryCent: { sublabel: '60s Turbo & Copy Options', keywords: 'bc micro cent copy', group: 'Binary & Digital Options' },
+  VideForex: { sublabel: '24/7 Turbo & Video Support', keywords: 'vf 24/7 turbo', group: 'Binary & Digital Options' },
+  Bubinga: { sublabel: 'Turbo & Classic High/Low', keywords: 'bb turbo japan global', group: 'Binary & Digital Options' },
+  Alpari: { sublabel: 'Fix-Contracts & Forex', keywords: 'al fix contracts', group: 'Forex & ECN Brokers' },
+  Exness: { sublabel: 'MT4/MT5 · Raw Zero & Instant Payout', keywords: 'exness en raw cent leverage mt4 mt5', group: 'Forex & ECN Brokers' },
+  FBS: { sublabel: 'MT4/MT5 · Cent, ECN & Copy Trade', keywords: 'fbs fb cent ecn copy mt4 mt5', group: 'Forex & ECN Brokers' },
+  InstaForex: { sublabel: 'MT4/MT5 · InstaCopy & PAMM', keywords: 'instaforex if instatrader pamm copy mt4 mt5', group: 'Forex & ECN Brokers' },
+  'FP Markets': { sublabel: 'Raw ECN · MT4/MT5/cTrader · 0.0 Pips', keywords: 'fp markets fpm ecn ctrader scalping mt4 mt5', group: 'Forex & ECN Brokers' },
+  Pepperstone: { sublabel: 'Tier-1 FCA/ASIC · MT4/MT5/TradingView', keywords: 'pepperstone ps razor ecn ctrader tradingview', group: 'Forex & ECN Brokers' },
+  Other: { sublabel: 'Custom Binary / FX Broker', keywords: 'fx custom broker', group: 'Custom' },
+};
+
 export const SetupControlBar: React.FC<{ showCompactStart?: boolean }> = ({
   showCompactStart = false,
 }) => {
@@ -30,6 +58,9 @@ export const SetupControlBar: React.FC<{ showCompactStart?: boolean }> = ({
       BROKER_CHOICES.map((b) => ({
         value: b,
         label: b,
+        sublabel: BROKER_META[b].sublabel,
+        group: BROKER_META[b].group,
+        keywords: `${b} ${BROKER_META[b].keywords}`,
         icon: <BrokerIcon broker={b} size={22} />,
       })),
     []
@@ -104,7 +135,7 @@ export const SetupControlBar: React.FC<{ showCompactStart?: boolean }> = ({
             </div>
           </div>
 
-          {/* 2. Broker (Custom Dropdown with Icons) */}
+          {/* 2. Broker (Custom Searchable Dropdown with Icons) */}
           <div>
             <label className="block text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1.5">
               Broker
@@ -114,7 +145,9 @@ export const SetupControlBar: React.FC<{ showCompactStart?: boolean }> = ({
               options={brokerOptions}
               onChange={(broker) => updateSettings({ broker })}
               title="Select Broker"
-              menuWidthClass="min-w-[220px]"
+              searchable
+              searchPlaceholder="Search broker (Quotex, Exness, Pepperstone)..."
+              menuWidthClass="min-w-[285px]"
               ariaLabel="Select broker"
             />
           </div>

@@ -5,8 +5,10 @@ import express from 'express';
 import helmet from 'helmet';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { analyzeMarketSignal } from './src/engine/analyzer';
+import { runStrategyBacktest } from './src/engine/backtester';
 import { DEFAULT_INDICATOR_PARAMS, getPairById, RISK_PRESET_THRESHOLDS, TRADING_PAIRS } from './src/engine/constants';
 import { aggregateCandles, extractLatestIndicators } from './src/engine/indicators';
+import { deriveSubMinuteFrom1mCandles } from './src/services/demoFeed';
 import type { RiskPreset, Timeframe } from './src/types/trading';
 
 const ALLOWED_INTERVALS = new Set(['1m', '5m', '15m']);
@@ -993,7 +995,7 @@ export function createSignalAnalyzerApp() {
     try {
       const payload = await cachedFetch(
         `forex:ticker:${symbol}`,
-        1200,
+        450,
         async () => {
           const price = await fetchLiveForexSpotWithFallbacks(symbol);
           return {
@@ -1014,10 +1016,10 @@ export function createSignalAnalyzerApp() {
     }
   });
 
-  // Backend multi-pair live market analytics snapshot (full MTF engine: trend, ATR%, ADX, ER, RSI, breakout quality)
+  // Backend multi-pair live market analytics snapshot (MTF engine + CHOP + Supertrend + rolling backtest edge)
   app.get('/api/analytics/market-snapshot', async (_req, res) => {
     try {
-      const snapshot = await cachedFetch('analytics:market-snapshot:v2', 15000, async () => {
+      const snapshot = await cachedFetch('analytics:market-snapshot:v3', 15000, async () => {
         const items: Array<{
           pairId: string;
           symbol: string;
@@ -1027,15 +1029,24 @@ export function createSignalAnalyzerApp() {
           atrPct: number;
           adx: number;
           rsi: number;
+          choppiness: number;
+          supertrendDir: 'UP' | 'DOWN';
           efficiencyRatio: number;
-          regime: 'TRENDING' | 'MIXED' | 'CHOPPY';
+          regime: 'STRONG_TREND' | 'TRENDING' | 'MIXED' | 'CHOPPY';
           direction: string;
           bestDirection: 'UP' | 'DOWN';
           strength: number;
+          qualityGrade: 'A+' | 'A' | 'B' | 'C';
+          convictionMargin: number;
+          sessionTag: string;
           structure: string;
           breakoutQuality: string;
           falseBreakoutFiltered: boolean;
           suggestedExpiry: string;
+          backtestWinRate: number | null;
+          backtestProfitFactor: number | null;
+          backtestTrades: number;
+          recommendedBacktest: boolean;
         }> = [];
 
         // Fetch in gentle batches of 3 reusing primary 1m caches so zero upstream spikes occur
@@ -1073,6 +1084,14 @@ export function createSignalAnalyzerApp() {
                 params: DEFAULT_INDICATOR_PARAMS,
               });
               const latest = extractLatestIndicators(candles1m.slice(-240), DEFAULT_INDICATOR_PARAMS);
+              const bt = runStrategyBacktest({
+                pair,
+                timeframe: '1m',
+                candles: candles1m.slice(-240),
+                riskLevel: 'MODERATE',
+                params: DEFAULT_INDICATOR_PARAMS,
+                stepBars: 4,
+              });
 
               const tail = candles1m.slice(-15);
               const first = tail[0]?.close ?? 0;
@@ -1081,6 +1100,10 @@ export function createSignalAnalyzerApp() {
               const er = sig.efficiencyRatio ?? latest.efficiencyRatio ?? 0;
               const atrPct = last > 0 && latest.atr ? Number(((latest.atr / last) * 100).toFixed(4)) : 0;
               const adxVal = Number((latest.adx ?? 0).toFixed(1));
+              const chopVal = Number((latest.choppiness ?? 50).toFixed(1));
+              const regime =
+                sig.marketRegime ??
+                (er >= 0.35 && adxVal >= 22 ? 'TRENDING' : er >= 0.22 ? 'MIXED' : 'CHOPPY');
 
               return {
                 pairId: pair.id,
@@ -1091,20 +1114,24 @@ export function createSignalAnalyzerApp() {
                 atrPct,
                 adx: adxVal,
                 rsi: Number((latest.rsi ?? 50).toFixed(1)),
+                choppiness: chopVal,
+                supertrendDir: (latest.supertrendDir ?? sig.bestDirection) as 'UP' | 'DOWN',
                 efficiencyRatio: Number(er.toFixed(3)),
-                regime:
-                  er >= 0.35 && adxVal >= 22
-                    ? ('TRENDING' as const)
-                    : er >= 0.22
-                      ? ('MIXED' as const)
-                      : ('CHOPPY' as const),
+                regime,
                 direction: sig.direction,
                 bestDirection: sig.bestDirection,
                 strength: sig.strength,
+                qualityGrade: sig.qualityGrade ?? 'C',
+                convictionMargin: sig.convictionMargin ?? 0,
+                sessionTag: sig.sessionTag ?? 'ASIAN',
                 structure: sig.structure,
                 breakoutQuality: sig.breakoutQuality ?? 'NONE',
                 falseBreakoutFiltered: Boolean(sig.falseBreakoutFiltered),
                 suggestedExpiry: sig.suggestedExpiry,
+                backtestWinRate: bt.totalTrades > 0 ? bt.winRate : null,
+                backtestProfitFactor: bt.totalTrades > 0 ? bt.profitFactor : null,
+                backtestTrades: bt.totalTrades,
+                recommendedBacktest: bt.recommended,
               };
             })
           );
@@ -1116,29 +1143,45 @@ export function createSignalAnalyzerApp() {
           }
         }
 
-        const sorted = items.sort((a, b) => {
-          const aScore =
-            a.strength +
-            (a.direction !== 'NO TRADE' ? 12 : 0) +
-            (a.breakoutQuality === 'CONFIRMED' ? 6 : 0) -
-            (a.falseBreakoutFiltered ? 14 : 0) +
-            (a.regime === 'TRENDING' ? 4 : 0);
-          const bScore =
-            b.strength +
-            (b.direction !== 'NO TRADE' ? 12 : 0) +
-            (b.breakoutQuality === 'CONFIRMED' ? 6 : 0) -
-            (b.falseBreakoutFiltered ? 14 : 0) +
-            (b.regime === 'TRENDING' ? 4 : 0);
-          return bScore - aScore;
-        });
+        const scoreItem = (p: (typeof items)[number]) =>
+          p.strength +
+          (p.direction !== 'NO TRADE' ? 12 : 0) +
+          (p.qualityGrade === 'A+' ? 8 : p.qualityGrade === 'A' ? 5 : 0) +
+          (p.regime === 'STRONG_TREND' ? 6 : p.regime === 'TRENDING' ? 3 : p.regime === 'CHOPPY' ? -6 : 0) +
+          (p.breakoutQuality === 'CONFIRMED' ? 6 : 0) -
+          (p.falseBreakoutFiltered ? 14 : 0) +
+          (p.backtestWinRate !== null ? (p.backtestWinRate - 54.1) * 0.45 : 0);
+
+        const sorted = items.sort((a, b) => scoreItem(b) - scoreItem(a));
+        const total = Math.max(1, sorted.length);
+        const bullishCount = sorted.filter((p) => p.bestDirection === 'UP').length;
+        const bearishCount = sorted.filter((p) => p.bestDirection === 'DOWN').length;
+        const avgAdx = Number((sorted.reduce((acc, p) => acc + p.adx, 0) / total).toFixed(1));
+        const avgChoppiness = Number((sorted.reduce((acc, p) => acc + p.choppiness, 0) / total).toFixed(1));
+        const utcHour = new Date().getUTCHours();
+        const sessionLiquidity =
+          utcHour >= 12 && utcHour < 16
+            ? 'LDN_NY_OVERLAP'
+            : utcHour >= 7 && utcHour < 12
+              ? 'LONDON'
+              : utcHour >= 16 && utcHour < 21
+                ? 'NEW_YORK'
+                : 'ASIAN';
 
         return {
           pairs: sorted,
           summary: {
             totalTracked: sorted.length,
             activeSignals: sorted.filter((p) => p.direction !== 'NO TRADE').length,
-            trendingPairs: sorted.filter((p) => p.regime === 'TRENDING').length,
+            highGradeSetups: sorted.filter((p) => p.qualityGrade === 'A+' || p.qualityGrade === 'A').length,
+            strongTrendPairs: sorted.filter((p) => p.regime === 'STRONG_TREND').length,
+            trendingPairs: sorted.filter((p) => p.regime === 'TRENDING' || p.regime === 'STRONG_TREND').length,
             choppyPairs: sorted.filter((p) => p.regime === 'CHOPPY').length,
+            avgAdx,
+            avgChoppiness,
+            bullishPct: Math.round((bullishCount / total) * 100),
+            bearishPct: Math.round((bearishCount / total) * 100),
+            sessionLiquidity,
             topPick: sorted[0] ?? null,
           },
         };
@@ -1153,7 +1196,7 @@ export function createSignalAnalyzerApp() {
     }
   });
 
-  // Server-side deterministic multi-timeframe signal evaluation for any tracked pair
+  // Server-side deterministic multi-timeframe signal evaluation + rolling backtest health for any tracked pair
   app.get('/api/analytics/signal', async (req, res) => {
     const rawPair = String(req.query.pairId || req.query.symbol || 'BTCUSDT')
       .toUpperCase()
@@ -1183,10 +1226,15 @@ export function createSignalAnalyzerApp() {
 
       const candles5m = aggregateCandles(candles1m, 300);
       const candles15m = aggregateCandles(candles1m, 900);
+      const candles30s = timeframe === '5s' || timeframe === '30s' ? deriveSubMinuteFrom1mCandles(candles1m, 30, pair, 400) : [];
+      const candles5s = timeframe === '5s' ? deriveSubMinuteFrom1mCandles(candles1m, 5, pair, 600) : [];
+
       const signal = analyzeMarketSignal({
         pair,
-        timeframe: timeframe === '5s' || timeframe === '30s' ? '1m' : timeframe,
+        timeframe,
         mtfCandles: {
+          '5s': candles5s.length ? candles5s : undefined,
+          '30s': candles30s.length ? candles30s : undefined,
           '1m': candles1m.slice(-280),
           '5m': candles5m.slice(-280),
           '15m': candles15m.slice(-280),
@@ -1195,7 +1243,39 @@ export function createSignalAnalyzerApp() {
         params: DEFAULT_INDICATOR_PARAMS,
       });
 
-      res.json({ ok: true, brand: 'Ahsan FX', signal, timestamp: Date.now() });
+      const btCandles =
+        timeframe === '5s'
+          ? candles5s
+          : timeframe === '30s'
+            ? candles30s
+            : timeframe === '5m'
+              ? candles5m
+              : timeframe === '15m'
+                ? candles15m
+                : candles1m.slice(-300);
+
+      const bt = runStrategyBacktest({
+        pair,
+        timeframe,
+        candles: btCandles,
+        riskLevel,
+        params: DEFAULT_INDICATOR_PARAMS,
+        stepBars: timeframe === '5s' ? 8 : 3,
+      });
+
+      res.json({
+        ok: true,
+        brand: 'Ahsan FX',
+        signal,
+        backtestHealth: {
+          winRate: bt.totalTrades > 0 ? bt.winRate : null,
+          profitFactor: bt.totalTrades > 0 ? bt.profitFactor : null,
+          totalTrades: bt.totalTrades,
+          breakEvenWinRate: bt.breakEvenWinRate,
+          recommended: bt.recommended,
+        },
+        timestamp: Date.now(),
+      });
     } catch (err) {
       res.status(502).json({
         ok: false,

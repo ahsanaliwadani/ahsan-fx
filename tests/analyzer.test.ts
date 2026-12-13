@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeMarketSignal, rankPairs } from '../src/engine/analyzer';
 import { getNewsRiskStatus } from '../src/engine/calendar';
-import { DEFAULT_INDICATOR_PARAMS, TRADING_PAIRS } from '../src/engine/constants';
-import { detectCandlestickPatterns, extractLatestIndicators } from '../src/engine/indicators';
+import { BROKER_CHOICES, DEFAULT_INDICATOR_PARAMS, TRADING_PAIRS } from '../src/engine/constants';
+import {
+  computeChoppinessIndex,
+  computeSupertrendBias,
+  detectCandlestickPatterns,
+  extractLatestIndicators,
+} from '../src/engine/indicators';
 import {
   deriveSubMinuteFrom1mCandles,
   effectiveNearCloseSeconds,
@@ -366,5 +371,58 @@ describe('Ahsan FX Engine', () => {
 
     expect(sig.patterns).not.toContain('Doji');
     expect(sig.direction).toBe('NO TRADE');
+  });
+
+  it('computes Choppiness Index and Supertrend accurately for trend vs sideways chop', () => {
+    const bull = buildTrendingCandles(120, 1.08, 0.0008, 60);
+    const bear = buildTrendingCandles(120, 1.12, -0.0008, 60);
+    const chop = buildChoppyCandles(120, 1.09, 60);
+
+    expect(computeChoppinessIndex(chop, 14)).toBeGreaterThanOrEqual(61.8);
+    expect(computeChoppinessIndex(bull, 14)).toBeLessThan(55);
+    expect(computeSupertrendBias(bull, 10, 2.5).direction).toBe('UP');
+    expect(computeSupertrendBias(bear, 10, 2.5).direction).toBe('DOWN');
+
+    const snap = extractLatestIndicators(bull, DEFAULT_INDICATOR_PARAMS);
+    expect(snap.supertrendDir).toBe('UP');
+    expect(snap.choppiness).not.toBeNull();
+
+    const sig = analyzeMarketSignal({
+      pair: eurusd,
+      timeframe: '1m',
+      mtfCandles: { '1m': bull, '5m': bull, '15m': bull },
+      riskLevel: 'MODERATE',
+      customEvents: [],
+    });
+    expect(['A+', 'A', 'B', 'C']).toContain(sig.qualityGrade);
+    expect(['STRONG_TREND', 'TRENDING', 'MIXED', 'CHOPPY']).toContain(sig.marketRegime);
+    expect(typeof sig.convictionMargin).toBe('number');
+    expect(sig.convictionMargin!).toBeGreaterThan(0);
+  });
+
+  it('includes expanded global binary and digital options brokers', () => {
+    for (const broker of [
+      'Quotex',
+      'Pocket Option',
+      'Deriv',
+      'ExpertOption',
+      'Binarium',
+      'RaceOption',
+      'IQCent',
+      'CloseOption',
+      'Nadex',
+      'Finmax',
+      'Spectre.ai',
+      'BinaryCent',
+      'VideForex',
+      'Exness',
+      'FBS',
+      'InstaForex',
+      'FP Markets',
+      'Pepperstone',
+    ]) {
+      expect(BROKER_CHOICES).toContain(broker);
+    }
+    expect(BROKER_CHOICES[BROKER_CHOICES.length - 1]).toBe('Other');
   });
 });
