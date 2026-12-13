@@ -41,7 +41,7 @@ function evaluateTimeframeBias(
   candles: Candle[],
   params: IndicatorParams
 ): TimeframeBias {
-  if (candles.length < 30) {
+  if (candles.length < 25) {
     return {
       timeframe: tf,
       direction: 'NEUTRAL',
@@ -481,8 +481,8 @@ export function analyzeMarketSignal(options: {
   if (structure === 'BEARISH_LH_LL') trendDown += 4;
   if (pdi > mdi + (isTurboTf ? 1.5 : 2.2)) trendUp += 3;
   if (mdi > pdi + (isTurboTf ? 1.5 : 2.2)) trendDown += 3;
-  if (supertrend.direction === 'UP') trendUp += isTurboTf ? 5 : 3;
-  else trendDown += isTurboTf ? 5 : 3;
+  if (supertrend.direction === 'UP') trendUp += isTurboTf && chop < 52 ? 6 : isTurboTf ? 5 : 3;
+  else trendDown += isTurboTf && chop < 52 ? 6 : isTurboTf ? 5 : 3;
   if (isTurboTf && linSlopeAtr > 0.04) trendUp += 3;
   else if (isTurboTf && linSlopeAtr < -0.04) trendDown += 3;
   if (pullbackBounceUp) trendUp += 3;
@@ -503,8 +503,8 @@ export function analyzeMarketSignal(options: {
   const strongTrendAdx = adxVal >= params.adxMinTrend;
   let momUp = 0;
   let momDown = 0;
-  const rsiFloorUp = isTurboTf ? 50 : 52;
-  const rsiCeilDown = isTurboTf ? 50 : 48;
+  const rsiFloorUp = isTurboTf ? 48 : 52;
+  const rsiCeilDown = isTurboTf ? 52 : 48;
   if ((rsiVal >= rsiFloorUp && rsiVal < params.rsiOverbought) || (rsiVal <= params.rsiOversold && last.close > last.open)) {
     momUp += rsiSlope3 >= 0.6 ? 10 : 8;
   } else if (strongTrendAdx && trendUp >= 15 && rsiVal >= params.rsiOverbought && rsiVal <= 85 && !breakout.bearishDivergence) {
@@ -519,11 +519,15 @@ export function analyzeMarketSignal(options: {
   const macdScale = Math.max(Math.abs(price) * 0.00001, atrVal * 0.004);
   if (macdLine > macdSignal && macdHist > macdScale) {
     momUp += macdHist >= prevMacdHist * 0.85 ? 9 : 5;
+  } else if (isTurboTf && barFlowDelta >= 0.22 && supertrend.direction === 'UP' && chop < 52) {
+    momUp += 9;
   } else if (isTurboTf && barFlowDelta >= 0.15 && macdHist >= prevMacdHist) {
     momUp += 7;
   }
   if (macdLine < macdSignal && macdHist < -macdScale) {
     momDown += macdHist <= prevMacdHist * 0.85 ? 9 : 5;
+  } else if (isTurboTf && barFlowDelta <= -0.22 && supertrend.direction === 'DOWN' && chop < 52) {
+    momDown += 9;
   } else if (isTurboTf && barFlowDelta <= -0.15 && macdHist <= prevMacdHist) {
     momDown += 7;
   }
@@ -562,8 +566,8 @@ export function analyzeMarketSignal(options: {
   if (breakout.confirmedBreakoutDown) paDown += 5;
   else if (last.close < prev.low && clv <= 0.38 && !breakout.falseBreakoutDown) paDown += 3;
 
-  if (barFlowDelta >= (isTurboTf ? 0.15 : 0.35)) paUp += isTurboTf ? 4 : 3;
-  else if (barFlowDelta <= (isTurboTf ? -0.15 : -0.35)) paDown += isTurboTf ? 4 : 3;
+  if (barFlowDelta >= (isTurboTf ? 0.22 : 0.35)) paUp += isTurboTf ? 5 : 3;
+  else if (barFlowDelta <= (isTurboTf ? -0.22 : -0.35)) paDown += isTurboTf ? 5 : 3;
 
   if (breakout.liquiditySweepDown && rsiVal <= 48) paUp += 4;
   if (breakout.liquiditySweepUp && rsiVal >= 52) paDown += 4;
@@ -599,9 +603,11 @@ export function analyzeMarketSignal(options: {
   }
   const erBonus = breakout.efficiencyRatio >= 0.34 ? 4 : breakout.efficiencyRatio >= 0.24 ? 2 : 0;
   const chopBonus = chop <= 48 ? 2 : chop < 58 && isTurboTf ? 1 : chop >= 61.8 ? -2 : 0;
+  const turboFlowVolBonus =
+    isTurboTf && chop < 52 && Math.abs(barFlowDelta) >= 0.22 ? 4 : 0;
   const volBaseBonus =
     atrStatus === 'NORMAL'
-      ? Math.max(0, (strongTrendAdx ? (adxRising ? 6 : 4) : adxVal >= 17 ? 3 : 1) + erBonus + chopBonus)
+      ? Math.max(0, (strongTrendAdx ? (adxRising ? 6 : 4) : adxVal >= 17 ? 3 : 1) + erBonus + chopBonus + turboFlowVolBonus)
       : 0;
   volUp += volUp > 0 ? volBaseBonus : 0;
   volDown += volDown > 0 ? volBaseBonus : 0;
@@ -678,9 +684,10 @@ export function analyzeMarketSignal(options: {
   let higherTfAligned = false;
   if (dominantVote !== 'NEUTRAL') {
     const opposite: CategoryVote = dominantVote === 'UP' ? 'DOWN' : 'UP';
-    const orderflowConfirm =
-      (dominantVote === 'UP' && barFlowDelta >= 0.12 && supertrend.direction === 'UP') ||
-      (dominantVote === 'DOWN' && barFlowDelta <= -0.12 && supertrend.direction === 'DOWN');
+    const turboOrderflowConfirm =
+      ((dominantVote === 'UP' && barFlowDelta >= 0.22 && supertrend.direction === 'UP') ||
+        (dominantVote === 'DOWN' && barFlowDelta <= -0.22 && supertrend.direction === 'DOWN')) &&
+      chop < 52;
 
     if (timeframe === '5s' && bias30s) {
       higherTfAligned =
@@ -689,9 +696,7 @@ export function analyzeMarketSignal(options: {
         (bias30s.direction !== opposite &&
           bias1m.direction !== opposite &&
           trendVote === dominantVote &&
-          breakout.efficiencyRatio >= 0.24 &&
-          chop < 60 &&
-          (strongTrendAdx || orderflowConfirm));
+          (turboOrderflowConfirm || (strongTrendAdx && breakout.efficiencyRatio >= 0.24 && chop < 55)));
     } else if (timeframe === '30s') {
       higherTfAligned =
         (bias1m.direction === dominantVote && bias5m.direction !== opposite) ||
@@ -699,18 +704,19 @@ export function analyzeMarketSignal(options: {
         (bias1m.direction !== opposite &&
           bias5m.direction !== opposite &&
           trendVote === dominantVote &&
-          breakout.efficiencyRatio >= 0.24 &&
-          chop < 60 &&
-          (strongTrendAdx || orderflowConfirm));
+          (turboOrderflowConfirm || (strongTrendAdx && breakout.efficiencyRatio >= 0.24 && chop < 55)));
     } else if (timeframe === '1m') {
       higherTfAligned =
-        (bias5m.direction === dominantVote && bias15m.direction !== opposite) ||
-        (bias5m.direction === 'NEUTRAL' && bias15m.direction === dominantVote) ||
-        (bias5m.direction !== opposite && bias15m.direction !== opposite && strongTrendAdx && trendVote === dominantVote);
+        riskLevel === 'AGGRESSIVE'
+          ? (bias5m.direction === dominantVote && bias15m.direction !== opposite) ||
+            (bias5m.direction !== opposite && bias15m.direction === dominantVote)
+          : bias5m.direction === dominantVote && bias15m.direction === dominantVote;
     } else if (timeframe === '5m') {
       higherTfAligned =
-        bias15m.direction === dominantVote ||
-        (bias15m.direction === 'NEUTRAL' && strongTrendAdx && trendVote === dominantVote);
+        riskLevel === 'AGGRESSIVE'
+          ? bias15m.direction === dominantVote ||
+            (bias15m.direction === 'NEUTRAL' && strongTrendAdx && trendVote === dominantVote)
+          : bias15m.direction === dominantVote;
     } else {
       higherTfAligned =
         (dominantVote === 'UP' && price > ema200 && pdi >= mdi) ||
@@ -807,8 +813,17 @@ export function analyzeMarketSignal(options: {
   }
 
   const chopLimit =
-    riskLevel === 'AGGRESSIVE' ? 60.5 : isTurboTf ? 55 : 52;
-  const isLowEfficiencyChop = breakout.efficiencyRatio < (isTurboTf ? 0.24 : 0.20) && adxVal < 28;
+    riskLevel === 'AGGRESSIVE' ? 58 : isTurboTf ? 52 : 48;
+  const turboMicroFlowActive =
+    isTurboTf &&
+    dominantVote !== 'NEUTRAL' &&
+    supertrend.direction === dominantVote &&
+    chop < 52 &&
+    ((dominantVote === 'UP' && barFlowDelta >= 0.22) ||
+      (dominantVote === 'DOWN' && barFlowDelta <= -0.22));
+  const isLowEfficiencyChop = isTurboTf
+    ? breakout.efficiencyRatio < (turboMicroFlowActive ? 0.14 : 0.22) && adxVal < 28
+    : breakout.efficiencyRatio < 0.20 && adxVal < 28;
   const isChopIndexSideways =
     chop >= chopLimit && !breakout.confirmedBreakoutUp && !breakout.confirmedBreakoutDown;
   const isSqueezeChop =
@@ -818,9 +833,24 @@ export function analyzeMarketSignal(options: {
     !breakout.confirmedBreakoutDown;
   const isTurboDeadBar =
     isTurboTf &&
-    (candleRange < atrVal * 0.24 || bodySize < atrVal * 0.12) &&
+    candleRange < atrVal * 0.16 &&
+    bodySize < atrVal * 0.08 &&
     bullishScore === 0 &&
     bearishScore === 0;
+  const weakIndecisionBody =
+    !isTurboTf &&
+    riskLevel !== 'AGGRESSIVE' &&
+    bodyRatio < 0.46 &&
+    !bullishRejection &&
+    !bearishRejection &&
+    !breakout.confirmedBreakoutUp &&
+    !breakout.confirmedBreakoutDown;
+  const counterSupertrendBlocked =
+    riskLevel !== 'AGGRESSIVE' &&
+    dominantVote !== 'NEUTRAL' &&
+    supertrend.direction !== dominantVote &&
+    !breakout.confirmedBreakoutUp &&
+    !breakout.confirmedBreakoutDown;
 
   // Anti-3-bar-chase guard: buying 3+ extended green bars (or selling 3+ red bars) loses at 50% mean reversion
   const antiChaseUp =
@@ -844,13 +874,13 @@ export function analyzeMarketSignal(options: {
   const blockedByExhaustionUp =
     dominantVote === 'UP' &&
     (isOverextendedUp ||
-      wallTooCloseUp ||
+      (wallTooCloseUp && !turboMicroFlowActive) ||
       (bbPercentB >= 0.96 && upperExhaustion) ||
       (!roomToRes && rsiVal >= 74 && bearishRejection));
   const blockedByExhaustionDown =
     dominantVote === 'DOWN' &&
     (isOverextendedDown ||
-      wallTooCloseDown ||
+      (wallTooCloseDown && !turboMicroFlowActive) ||
       (bbPercentB <= 0.04 && lowerExhaustion) ||
       (!roomToSup && rsiVal <= 26 && bullishRejection));
   const blockedByChase = antiChaseUp || antiChaseDown;
@@ -870,13 +900,13 @@ export function analyzeMarketSignal(options: {
     (breakout.falseBreakoutUp ||
       breakout.liquiditySweepUp ||
       tickFalseBreakUp ||
-      (breakout.isUpBreakoutAttempt && !adxRising && diSpread < 4.2 && !breakout.confirmedBreakoutUp));
+      (!isTurboTf && breakout.isUpBreakoutAttempt && !adxRising && diSpread < 4.2 && !breakout.confirmedBreakoutUp));
   const lowMomentumFalseBreakoutDown =
     (dominantVote === 'DOWN' || trendVote === 'DOWN' || breakout.isDownBreakoutAttempt) &&
     (breakout.falseBreakoutDown ||
       breakout.liquiditySweepDown ||
       tickFalseBreakDown ||
-      (breakout.isDownBreakoutAttempt && !adxRising && diSpread < 4.2 && !breakout.confirmedBreakoutDown));
+      (!isTurboTf && breakout.isDownBreakoutAttempt && !adxRising && diSpread < 4.2 && !breakout.confirmedBreakoutDown));
 
   const falseBreakoutFiltered = lowMomentumFalseBreakoutUp || lowMomentumFalseBreakoutDown;
 
@@ -990,7 +1020,9 @@ export function analyzeMarketSignal(options: {
           : 'DOWN';
 
   const convictionMargin = Math.max(0, Math.round(Math.abs(upConviction - downConviction)));
-  const minRequiredMargin = riskLevel === 'AGGRESSIVE' ? 12 : riskLevel === 'CONSERVATIVE' ? 30 : 26;
+  const minRequiredMargin = riskLevel === 'AGGRESSIVE' ? 14 : riskLevel === 'CONSERVATIVE' ? 32 : 30;
+  const effectiveMinStrength =
+    riskLevel === 'MODERATE' && !isTurboTf ? 76 : minStrengthRequired;
   const lowEdgeMargin = dominantVote !== 'NEUTRAL' && convictionMargin < minRequiredMargin;
 
   const marketRegime: 'STRONG_TREND' | 'TRENDING' | 'MIXED' | 'CHOPPY' =
@@ -1029,7 +1061,7 @@ export function analyzeMarketSignal(options: {
 
   const reasons: string[] = [];
   let direction: SignalDirection = 'NO TRADE';
-  const isChoppy = adxVal < params.adxMinTrend;
+  const isChoppy = turboMicroFlowActive ? adxVal < 11 : adxVal < params.adxMinTrend;
 
   if (newsWarning.blocked) {
     reasons.push(
@@ -1059,6 +1091,12 @@ export function analyzeMarketSignal(options: {
     reasons.push('ATR volatility is too low (flat market) — waiting for expansion.');
   } else if (atrStatus === 'SPIKE') {
     reasons.push('ATR volatility spike detected (> 2.5x baseline) — erratic price action.');
+  }
+  if (weakIndecisionBody) {
+    reasons.push(`Weak indecisive candle body (${Math.round(bodyRatio * 100)}% range) — waiting for a decisive directional close.`);
+  }
+  if (counterSupertrendBlocked) {
+    reasons.push(`Supertrend(10,2.5) opposes ${dominantVote} — skipping counter-trend entry.`);
   }
   if (falseBreakoutFiltered) {
     reasons.push(
@@ -1094,9 +1132,9 @@ export function analyzeMarketSignal(options: {
   if (lowEdgeMargin) {
     reasons.push(`Confluence conviction margin (${convictionMargin}) is too narrow — filtering weak split setup.`);
   }
-  if (strength < minStrengthRequired) {
+  if (strength < effectiveMinStrength) {
     reasons.push(
-      `Indicator agreement strength ${strength}/100 is below ${riskLevel.toLowerCase()} threshold (${minStrengthRequired}).`
+      `Indicator agreement strength ${strength}/100 is below ${riskLevel.toLowerCase()} threshold (${effectiveMinStrength}).`
     );
   }
 
@@ -1107,6 +1145,8 @@ export function analyzeMarketSignal(options: {
     !isLowEfficiencyChop &&
     !isSqueezeChop &&
     !isTurboDeadBar &&
+    !weakIndecisionBody &&
+    !counterSupertrendBlocked &&
     atrStatus === 'NORMAL' &&
     dominantVote !== 'NEUTRAL' &&
     higherTfAligned &&
@@ -1116,7 +1156,7 @@ export function analyzeMarketSignal(options: {
     !blockedByChase &&
     !blockedByMacdFading &&
     !lowEdgeMargin &&
-    strength >= minStrengthRequired
+    strength >= effectiveMinStrength
   ) {
     direction = dominantVote;
     reasons.unshift(

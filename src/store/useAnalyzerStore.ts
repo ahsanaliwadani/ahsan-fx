@@ -363,35 +363,16 @@ export const useAnalyzerStore = create<AnalyzerState>()(
             return;
           }
 
-          const aggressiveHighConvictionOverride =
-            isFinalCheck &&
-            sig.direction === 'NO TRADE' &&
-            settings.riskLevel === 'AGGRESSIVE' &&
-            (sig.convictionMargin ?? 0) >= 24 &&
-            sig.marketRegime !== 'CHOPPY' &&
-            !sig.falseBreakoutFiltered &&
-            sig.strength >= 58;
-
-          const readyToEnter =
-            elapsedMs >= 680 &&
-            (sig.direction !== 'NO TRADE' || aggressiveHighConvictionOverride);
+          const readyToEnter = elapsedMs >= 680 && sig.direction !== 'NO TRADE';
 
           if (readyToEnter) {
             clearBotAnalysisTimers();
-            const tradeDir: 'UP' | 'DOWN' =
-              sig.direction === 'NO TRADE' ? sig.bestDirection : sig.direction;
+            const tradeDir: 'UP' | 'DOWN' = sig.direction as 'UP' | 'DOWN';
             const liveSpot = livePriceByPair[selectedPairId] ?? sig.entryPrice;
             const resolvedSignal: SignalAnalysis = {
               ...sig,
               direction: tradeDir,
               entryPrice: liveSpot,
-              reasons:
-                sig.direction === 'NO TRADE'
-                  ? [
-                      `Aggressive edge scan lock: ${tradeDir} (Margin +${sig.convictionMargin ?? 0}, Str ${sig.strength}/100).`,
-                      ...sig.reasons.slice(0, 2),
-                    ]
-                  : sig.reasons,
             };
 
             const signalId = `${nowMs}-${Math.random().toString(36).slice(2, 6)}`;

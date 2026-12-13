@@ -504,4 +504,32 @@ describe('Ahsan FX Engine', () => {
     expect(sig.strength).toBeGreaterThanOrEqual(70);
     expect(['STRONG_TREND', 'TRENDING']).toContain(sig.marketRegime);
   });
+
+  it('rejects weak indecisive candle bodies (<46% range) and unconfirmed 5m/15m MTF alignment on 1m MODERATE', () => {
+    const bull1m = buildTrendingCandles(160, 1.08, 0.0007, 60);
+    // Replace final 1m candle with weak spinning top body (~25% of range)
+    const weakLast = bull1m[bull1m.length - 1];
+    bull1m[bull1m.length - 1] = {
+      ...weakLast,
+      open: weakLast.close * 0.9999,
+      high: weakLast.close * 1.0005,
+      low: weakLast.close * 0.9995,
+      close: weakLast.close * 1.0001,
+    };
+    const chop5m = buildChoppyCandles(80, 1.08, 300);
+    const bull15m = buildTrendingCandles(60, 1.06, 0.0014, 900);
+
+    const sig = analyzeMarketSignal({
+      pair: eurusd,
+      timeframe: '1m',
+      mtfCandles: { '1m': bull1m, '5m': chop5m, '15m': bull15m },
+      riskLevel: 'MODERATE',
+      customEvents: [],
+    });
+
+    expect(sig.direction).toBe('NO TRADE');
+    expect(
+      sig.reasons.some((r) => /Weak indecisive candle body|Higher-timeframe trend|Supertrend/i.test(r))
+    ).toBe(true);
+  });
 });
