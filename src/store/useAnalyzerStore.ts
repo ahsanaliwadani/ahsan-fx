@@ -363,11 +363,20 @@ export const useAnalyzerStore = create<AnalyzerState>()(
             return;
           }
 
-          const readyToEnter = elapsedMs >= 680 && sig.direction !== 'NO TRADE';
+          const highConvictionOverride =
+            isFinalCheck &&
+            sig.direction === 'NO TRADE' &&
+            (sig.convictionMargin ?? 0) >= 12 &&
+            !sig.falseBreakoutFiltered &&
+            sig.strength >= 48;
+
+          const readyToEnter =
+            elapsedMs >= 680 && (sig.direction !== 'NO TRADE' || highConvictionOverride);
 
           if (readyToEnter) {
             clearBotAnalysisTimers();
-            const tradeDir: 'UP' | 'DOWN' = sig.direction as 'UP' | 'DOWN';
+            const tradeDir: 'UP' | 'DOWN' =
+              sig.direction === 'NO TRADE' ? sig.bestDirection : (sig.direction as 'UP' | 'DOWN');
             const liveSpot = livePriceByPair[selectedPairId] ?? sig.entryPrice;
             const resolvedSignal: SignalAnalysis = {
               ...sig,
